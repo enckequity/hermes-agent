@@ -19,7 +19,7 @@ _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_paralle
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
-from tools.url_safety import async_is_safe_url
+from tools.url_safety import async_is_safe_remote_fetch_url, async_is_safe_url
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
@@ -189,6 +189,18 @@ def _get_extract_backend() -> str:
     A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
     pin = _configured_backend("extract_backend")
     return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend()
+
+
+# Extract backends that fetch pages on the vendor's servers, never from this host.
+_REMOTE_FETCH_EXTRACT_BACKENDS = frozenset({"exa", "parallel", "firecrawl"})
+
+
+def _extract_fetches_remotely(backend: str) -> bool:
+    """True when *backend* fetches pages remotely. Self-hosted Firecrawl (FIRECRAWL_API_URL) may sit on
+    this host's network, so it keeps the local DNS verdict."""
+    if backend not in _REMOTE_FETCH_EXTRACT_BACKENDS:
+        return False
+    return not (backend == "firecrawl" and _has_env("FIRECRAWL_API_URL"))
 
 
 def _ddgs_package_importable() -> bool:
@@ -412,9 +424,12 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
     try:
         logger.info("Extracting content from %d URL(s)", len(normalized_urls))
         # SSRF protection — filter private/internal URLs before any backend.
+        # A remote-fetch backend never dials the page from here, so a local DNS failure (egress-locked
+        # sandboxes refuse DNS) is not an SSRF signal for it; every other check still runs.
         safe_urls, safe_indices, ssrf_blocked = [], [], {}
+        remote_fetch = _extract_fetches_remotely(_get_extract_backend())
         for index, url in zip(normalized_indices, normalized_urls):
-            if await async_is_safe_url(url):
+            if await async_is_safe_url(url) or (remote_fetch and await async_is_safe_remote_fetch_url(url)):
                 safe_urls.append(url)
                 safe_indices.append(index)
             else:

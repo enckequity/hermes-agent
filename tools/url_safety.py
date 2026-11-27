@@ -423,11 +423,15 @@ def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool) -> Optional[s
     return None
 
 
-def is_safe_url(url: str) -> bool:
+def is_safe_url(url: str, *, allow_dns_failure: bool = False) -> bool:
     """True if the URL target is not a private/internal address. Resolves the hostname and checks
     every answer; fails closed on DNS errors, unexpected exceptions and URLs whose authority other
     clients could parse differently (userinfo included). ``allow_private_urls`` skips private-IP
-    blocking, but cloud metadata endpoints remain blocked regardless."""
+    blocking, but cloud metadata endpoints remain blocked regardless.
+
+    ``allow_dns_failure`` is for callers whose fetch happens on a remote service (never from this
+    host): a local DNS failure on a hostname then passes, like the proxy case. Scheme, authority,
+    metadata-hostname and literal-IP checks still apply, and any answer that does resolve is checked."""
     try:
         scheme = (urlparse(url).scheme or "").strip().lower()
         if scheme not in _HTTP_SCHEMES:
@@ -456,6 +460,9 @@ def is_safe_url(url: str) -> bool:
             # configured, delegate resolution to it (metadata hostnames were already
             # rejected above). Literal IPs need no DNS, so a failure on one is not a
             # proxy symptom — keep them fail-closed.
+            if _parse_ip(hostname) is None and allow_dns_failure:
+                logger.debug("DNS resolution failed for %s — remote fetch, allowing through", hostname)
+                return True
             if _parse_ip(hostname) is None and _proxy_is_configured():
                 logger.debug(
                     "DNS resolution failed for %s — proxy configured, allowing through for proxy-side resolution",
@@ -485,6 +492,11 @@ def is_safe_url(url: str) -> bool:
 async def async_is_safe_url(url: str) -> bool:
     """:func:`is_safe_url` with the blocking DNS work off the event loop."""
     return await asyncio.to_thread(is_safe_url, url)
+
+
+async def async_is_safe_remote_fetch_url(url: str) -> bool:
+    """:func:`is_safe_url` for a URL a remote service fetches; a local DNS failure is not a block."""
+    return await asyncio.to_thread(is_safe_url, url, allow_dns_failure=True)
 
 
 class SSRFConnectionBlocked(ValueError):
