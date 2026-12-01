@@ -1848,6 +1848,20 @@ class TestResolvePreToolBlock:
             "rule_key": "write_file:ssh",
         }
 
+    def test_approve_once_only_reaches_the_gate(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+
+        seen = []
+        for once in (True, "yes", None):
+            directive = {"action": "approve", "message": "why", "rule_key": "send:jane"}
+            if once is not None:
+                directive["once_only"] = once
+            monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda hook_name, d=directive, **kwargs: [d])
+            monkeypatch.setattr("approval.gate.request_tool_approval",
+                                lambda tool_name, reason, **kwargs: seen.append(kwargs.get("once_only")) or {"approved": True, "message": None})
+            assert resolve_pre_tool_block("send_message", {}) is None
+        assert seen == [True, False, False]  # only a literal true asks once only
+
 
     def test_approve_gate_exception_fails_closed(self, monkeypatch):
         from hermes_cli.plugins import resolve_pre_tool_block

@@ -38,6 +38,35 @@ def _isolate_approval_state(monkeypatch):
     yield
 
 
+class TestOnceOnly:
+    def _cli(self, monkeypatch, seen):
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+        monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
+
+        def prompt(*a, **k):
+            seen.append(k)
+            return "always"
+        monkeypatch.setattr(approval, "prompt_dangerous_approval", prompt)
+        monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", prompt)
+
+    def test_once_only_offers_neither_session_nor_always_and_persists_nothing(self, monkeypatch):
+        seen, persisted = [], []
+        self._cli(monkeypatch, seen)
+        monkeypatch.setattr(approval, "_persist_choice", lambda *a, **k: persisted.append(a))
+        res = request_tool_approval("send_message", "send this email", rule_key="send:jane", once_only=True)
+        assert res["approved"] is True
+        assert seen and seen[0].get("allow_permanent") is False and seen[0].get("allow_session") is False
+        assert persisted == []
+
+    def test_without_once_only_always_is_still_offered(self, monkeypatch):
+        seen = []
+        self._cli(monkeypatch, seen)
+        monkeypatch.setattr(approval, "_persist_choice", lambda *a, **k: None)
+        request_tool_approval("send_message", "send this email", rule_key="send:jane")
+        assert seen and seen[0].get("allow_permanent") is True
+
+
 class TestRequestToolApproval:
     def test_session_cached_approval_short_circuits(self, monkeypatch):
         monkeypatch.setattr(approval, "is_approved", lambda sk, pk: True)
