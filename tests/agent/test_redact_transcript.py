@@ -60,3 +60,15 @@ def test_transcript_redacts_registered_exact_values_before_shapes(monkeypatch):
     monkeypatch.setattr(redact, "redact_registered_vault_values",
                         lambda text: text.replace(value, "[REDACTED]"))
     assert redact_transcript_excerpt(value) == "[REDACTED]"
+
+
+@pytest.mark.parametrize("text", [
+    r'use password: "private\"tail" tomorrow',
+    r"use password: 'private\'tail' tomorrow",
+    'token: "private\\',
+])
+def test_quoted_secret_with_escaped_or_missing_delimiter(text):
+    result = redact_transcript_excerpt(text)
+    assert "private" not in result and "tail" not in result
+    if "tomorrow" in text:
+        assert "tomorrow" in result

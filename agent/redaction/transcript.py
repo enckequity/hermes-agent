@@ -8,7 +8,7 @@ _PEM = re.compile(r"-----BEGIN (?P<kind>[A-Z0-9 ]{0,64}PRIVATE KEY)-----.*?(?:--
 _NAMED = re.compile(
     r"""(?P<label>\b[\w-]{0,64}(?:password|passwd|pwd|token|secret|api[ _-]?key|access[ _-]?key)"""
     r"""(?:[ \t]*(?:=|:)[ \t]*|[ \t]+is[ \t]+))"""
-    r'''(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s'",;&]+)''',
+    r'''(?:"(?:\\[^\r\n]|[^"\\\r\n])*+(?:"|\\?$)|'(?:\\[^\r\n]|[^'\\\r\n])*+(?:'|\\?$)|[^\s'",;&]+)''',
     re.IGNORECASE | re.MULTILINE,
 )
 _AUTH = re.compile(r"\b((?:basic|bearer)[ \t]+)[A-Za-z0-9._~+/-]{8,}=*", re.IGNORECASE)
