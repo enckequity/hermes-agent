@@ -906,6 +906,18 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
     # Under session authority the same call admits the turn to the Bot Chat's own FIFO, which is
     # why it is decided BEFORE ``admit_api_turn`` would bind the chat as an API conversation.
+    # TeamShift (#6329): only native /compress and its /compact alias are handled here before model admission.
+    from gateway.platforms.api_server_runs_slash import execute_slash_run, slash_command
+    args = slash_command(user_message)
+    if args is not None:
+        self._activate_admitted_request()
+        task = self._active_run_tasks[run_id] = asyncio.create_task(execute_slash_run(
+            self, launch, args, run_event=_run_event, retire=_retire_live_run))
+        with suppress(TypeError):
+            self._background_tasks.add(task)
+        if hasattr(task, "add_done_callback"):
+            task.add_done_callback(self._background_tasks.discard)
+        return _accepted_response(run_id, "started", gateway_session_key, replayed=False)
     admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
     _retarget_to_delivered_chat(self, launch, admitted)
     if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
