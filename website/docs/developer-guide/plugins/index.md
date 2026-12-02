@@ -1914,8 +1914,9 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 On a completed direct chat response, `post_api_request.fallback_entry` can identify the fallback entry whose configured
 credential handled the request, without exposing the credential or its
 selector. It contains `chain_index` (zero-based in the effective fallback chain) and
-`trigger_request_id` (the earlier API request that activated it). Primary, auxiliary,
-execution-middleware, managed Relay and unverifiable responses provide no fallback attribution.
+`trigger_request_id` (the logical API request ID current at activation). Retries can share that ID.
+It does not identify an individual refusal or establish the billing account. Primary, auxiliary,
+execution-middleware, managed Relay and unverifiable responses omit the field.
 
 
 Most hooks are fire-and-forget observers — their return values are ignored. The exceptions are `pre_llm_call`, which can inject context into the conversation or block the turn before it reaches the model, and `pre_tool_call`, which can return a block/approve directive.
