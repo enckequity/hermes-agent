@@ -187,6 +187,18 @@ VALID_HOOKS: set[str] = {
     #   (privacy: task ids, assignees, workspace paths).
     "on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
     "on_kanban_task_updated", "on_kanban_dispatch_tick",
+    # Kanban policy hooks: the decision-bearing exceptions to the observers above. Fire sites short-circuit
+    # on has_hook(); each call is bounded and fails open (an error or timeout changes nothing). First valid
+    # answer wins.
+    # kanban_respawn_guard (DISPATCHER, check_respawn_guard, after the rate-limit/infrastructure cooldowns):
+    #   task_id, lane ("ready"|"review"), consecutive_failures: int, latest_run: {"outcome", "ended_at"} | None.
+    #   Return a non-empty str to hold the card this tick with that reason (e.g. spacing crash retries).
+    # transform_kanban_worker_launch (DISPATCHER, _default_spawn, before Popen): task_id, board, assignee,
+    #   argv, env, cwd (copies). Return {"argv": [...], "env": {...}} (either optional). argv[0] must stay the
+    #   interpreter; the dispatcher's board/profile/run pins are re-applied over the returned env.
+    # transform_kanban_wake (GATEWAY notifier, build_wake_text): task_id, board, wake_kinds, status_kinds.
+    #   Return {"status_kinds": [...] (a subset of wake_kinds), "append": str} (either optional).
+    "kanban_respawn_guard", "transform_kanban_worker_launch", "transform_kanban_wake",
     # gateway_platform_event: normalized envelopes only, never raw SDK objects or adapter handles.
     # Kwargs: platform, event_type, payload (event_type-local; see hooks.md). New event types land
     # only together with real fire-sites.
@@ -220,7 +232,9 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "kanban_respawn_guard", "transform_kanban_worker_launch", "transform_kanban_wake",
+}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

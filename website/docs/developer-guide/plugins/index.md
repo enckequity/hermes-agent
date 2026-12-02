@@ -1910,8 +1910,11 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | `kanban_task_claimed` | A kanban task is claimed (dispatcher process, before the worker spawns) | `task_id: str, board: str \| None, assignee: str \| None, run_id: int \| None, profile_name: str` | ignored |
 | `kanban_task_completed` | A kanban task completes (worker process) | `task_id, board, assignee, run_id, profile_name, summary: str \| None` | ignored |
 | `kanban_task_blocked` | A kanban task is blocked (worker process) | `task_id, board, assignee, run_id, profile_name, reason: str \| None` | ignored |
+| `kanban_respawn_guard` | Dispatcher, per ready/review card, after the rate-limit and infrastructure cooldowns | `task_id: str, lane: str, consecutive_failures: int, latest_run: dict \| None` (`outcome`, `ended_at`) | a non-empty `str` holds the card this tick with that reason |
+| `transform_kanban_worker_launch` | Dispatcher, before a worker process starts | `task_id, board, assignee, argv: list[str], env: dict, cwd: str \| None` (copies) | `{"argv", "env"}` (either optional); `argv[0]` must stay the interpreter, board/profile/run pins are kept |
+| `transform_kanban_wake` | Gateway notifier, when it builds a Kanban wake | `task_id, board, wake_kinds: list[str], status_kinds: list[str]` | `{"status_kinds": [...] (subset of wake_kinds), "append": str}` (either optional) |
 
-Most hooks are fire-and-forget observers — their return values are ignored. The exceptions are `pre_llm_call`, which can inject context into the conversation or block the turn before it reaches the model, and `pre_tool_call`, which can return a block/approve directive.
+Most hooks are fire-and-forget observers — their return values are ignored. The exceptions are `pre_llm_call`, which can inject context into the conversation or block the turn before it reaches the model, `pre_tool_call`, which can return a block/approve directive, and the Kanban policy hooks (`kanban_respawn_guard`, `transform_kanban_worker_launch`, `transform_kanban_wake`), whose first valid answer is used. Those are bounded and fail open: an error, timeout or malformed answer leaves the dispatcher or wake unchanged.
 
 All callbacks should accept `**kwargs` for forward compatibility. If a hook callback crashes, it's logged and skipped. Other hooks and the agent continue normally.
 
@@ -1966,6 +1969,9 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `on_kanban_worker_stale_claim` | `hermes_cli/kanban_db.py` `release_stale_claims` |
 | `on_kanban_task_updated` | `hermes_cli/kanban_db.py` `notify_task_updated` |
 | `on_kanban_dispatch_tick` | `hermes_cli/kanban_db.py` `_fire_dispatch_tick_hook` |
+| `kanban_respawn_guard` | `hermes_cli/kanban_db_respawn_guard.py` `_plugin_respawn_hold`, called from `check_respawn_guard` |
+| `transform_kanban_worker_launch` | `hermes_cli/kanban_db_dispatch.py` `_transform_worker_launch`, called from `_default_spawn` |
+| `transform_kanban_wake` | `gateway/kanban_watchers_notifier.py` `_KanbanNotification._wake_transform`, called from `build_wake_text` |
 | `gateway_platform_event` | `gateway/run_adapters.py` `GatewayAdapterLifecycleMixin._handle_gateway_platform_event` (events come from the Telegram and Discord adapters) |
 | `pre_command` | `hermes_cli/plugins.py` `fire_pre_command_hook`, called from `cli.py` `HermesCLI.process_command`, `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_command_hooks` and `gateway/session_commands.py` |
 | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |

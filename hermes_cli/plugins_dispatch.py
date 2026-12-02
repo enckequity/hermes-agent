@@ -49,6 +49,8 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
     "post_compaction",
+    # Kanban policy hooks: called on the dispatcher tick and the notifier path; a hung plugin must not stall either.
+    "kanban_respawn_guard", "transform_kanban_worker_launch", "transform_kanban_wake",
 }
 # Hooks whose calls are told apart by another payload field: one session's commands are one
 # sequence, so a still-running callback skips that session's next command, not another session's.

@@ -605,7 +605,8 @@ class _KanbanNotification:
             # for child tasks; use it only for legacy rows.
             self.session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
         # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
-        _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in self.wake_kinds]
+        status_kinds, appended = self._wake_transform()
+        _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in status_kinds]
         _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
         synth = t(
             "gateway.kanban.wake.message",
@@ -618,7 +619,34 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
+        if appended:
+            synth += "\n" + appended
         self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+
+    def _wake_transform(self) -> tuple[set, str]:
+        """``transform_kanban_wake``: the kinds rendered into the status line (a subset of ``wake_kinds``)
+        and text appended before the guidance. First valid answer wins; fails open to the stock wake."""
+        kinds = set(self.wake_kinds)
+        try:
+            from hermes_cli.lifecycle import has_hook, invoke_hook
+
+            if not has_hook("transform_kanban_wake"):
+                return kinds, ""
+            results = invoke_hook("transform_kanban_wake", task_id=self.sub["task_id"], board=self.board_slug,
+                                  wake_kinds=sorted(self.wake_kinds), status_kinds=sorted(kinds))
+        except Exception as exc:  # a plugin can never break a wake
+            logger.debug("kanban notifier: transform_kanban_wake failed: %s", exc)
+            return kinds, ""
+        for result in results or ():
+            if not isinstance(result, dict):
+                continue
+            status, extra = result.get("status_kinds"), result.get("append")
+            if status is not None and not (isinstance(status, (list, tuple, set)) and set(status) <= self.wake_kinds):
+                continue
+            if extra is not None and not isinstance(extra, str):
+                continue
+            return (set(status) if status is not None else kinds), (extra or "").strip()
+        return kinds, ""
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",

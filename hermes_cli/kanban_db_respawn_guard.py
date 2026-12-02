@@ -108,6 +108,12 @@ def check_respawn_guard(
         # (spaced by the cooldown) until quota returns or a real run supersedes it.
         return None
 
+    # 1b. Plugin hold (``kanban_respawn_guard``): a policy plugin may hold the card this tick with its
+    #     own reason, for example to space crash retries. After the cooldowns above, before blocker_auth.
+    held = _plugin_respawn_hold(conn, task_id, lane, latest_run)
+    if held:
+        return held
+
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
     #    ``_blocker_evidence``), not the task-level ``last_failure_error``:
@@ -159,6 +165,30 @@ def check_respawn_guard(
             return None
         return "active_pr"
 
+    return None
+
+
+def _plugin_respawn_hold(conn: sqlite3.Connection, task_id: str, lane: str,
+                         latest_run: Optional[sqlite3.Row]) -> Optional[str]:
+    """The first non-empty reason a ``kanban_respawn_guard`` callback returns, else None. Fails open."""
+    if not _kb._kanban_observer_consumed("kanban_respawn_guard"):
+        return None
+    try:
+        from hermes_cli.lifecycle import invoke_hook
+
+        frow = conn.execute("SELECT consecutive_failures FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        failures = int(_kb._row_get(frow, "consecutive_failures") or 0) if frow is not None else 0
+        run = None if latest_run is None else {
+            "outcome": latest_run["outcome"], "ended_at": _kb._to_epoch(latest_run["ended_at"]),
+        }
+        results = invoke_hook("kanban_respawn_guard", task_id=task_id, lane=lane,
+                              consecutive_failures=failures, latest_run=run)
+    except Exception as exc:  # a policy plugin can never break the dispatcher
+        _kb._log.debug("kanban_respawn_guard hook failed: %s", exc)
+        return None
+    for result in results or ():
+        if isinstance(result, str) and result.strip():
+            return result.strip()
     return None
 
 

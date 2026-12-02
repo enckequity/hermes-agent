@@ -2474,6 +2474,57 @@ def _worker_argv(task: Task, profile_arg: str, hermes_home: Optional[str]) -> li
     return [sys.executable, "-m", "hermes_cli.kanban_worker_client"]
 
 
+# Set by the dispatcher for the worker's own board, run and profile: a launch hook cannot move or drop them.
+_LAUNCH_PINNED_ENV = (
+    "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID", "HERMES_KANBAN_CLAIM_LOCK", "HERMES_KANBAN_DB",
+    "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_BOARD", "HERMES_PROFILE",
+)
+
+
+def _transform_worker_launch(task: Task, board: Optional[str], cmd: list[str], env: dict[str, str],
+                             cwd: Optional[str]) -> tuple[list[str], dict[str, str]]:
+    """``transform_kanban_worker_launch``: the first valid callback answer amends the worker argv/env.
+    argv[0] (the interpreter) is fixed and the dispatcher pins are re-applied; anything else launches as built."""
+    if not _kb._kanban_observer_consumed("transform_kanban_worker_launch"):
+        return cmd, env
+    try:
+        from hermes_cli.lifecycle import invoke_hook
+
+        results = invoke_hook("transform_kanban_worker_launch", task_id=task.id, board=board, assignee=task.assignee,
+                              argv=list(cmd), env=dict(env), cwd=cwd)
+    except Exception as exc:  # a policy plugin can never block a spawn
+        _kb._log.warning("kanban worker launch hook failed; launching unchanged: %s", exc)
+        return cmd, env
+    for result in results or ():
+        if not isinstance(result, dict):
+            continue
+        argv, new_env = result.get("argv"), result.get("env")
+        if argv is None and new_env is None:
+            continue
+        if argv is not None and not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)
+                                     and argv[0] == cmd[0]):
+            continue
+        if new_env is not None and not (isinstance(new_env, dict)
+                                        and all(isinstance(k, str) and isinstance(v, str) for k, v in new_env.items())):
+            continue
+        if argv is not None:
+            cmd = list(argv)
+        if new_env is not None:
+            from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+
+            merged = dict(new_env)
+            for key in _LAUNCH_PINNED_ENV:
+                if key in env:
+                    merged[key] = env[key]
+                else:
+                    merged.pop(key, None)
+            merged.pop(DELEGATED_CHILD_ENV_MARKER, None)
+            merged.pop("HERMES_TUI", None)
+            env = merged
+        break
+    return cmd, env
+
+
 def _restart_safe_worker_argv(task: Task, command: list[str]) -> list[str]:
     """Wrap a systemd-hosted dispatcher's worker in the shared restart-safe scope.
 
@@ -2624,6 +2675,7 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     env.pop("HERMES_TUI", None)
 
     cmd = _worker_argv(task, profile_arg, env.get("HERMES_HOME"))
+    cmd, env = _transform_worker_launch(task, board, cmd, env, workspace)
     # The worker is `-m hermes_cli.kanban_worker_client` with no console-script bootstrap, and the scrub
     # above strips our PYTHONPATH entries, so a PYTHONPATH-launched dispatcher's child died on
     # `No module named 'hermes_cli'` (#112729). Pinned last, after every other env decision.
