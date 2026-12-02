@@ -1155,6 +1155,31 @@ def plugin_command_absent_nowait(name: str) -> bool:
     return _loaded_registry_nowait(lambda manager: name not in manager._plugin_commands)
 
 
+def _builtin_name(name: str) -> str | None:
+    from hermes_cli.commands import resolve_command
+    builtin = resolve_command(name)
+    return builtin.name if builtin is not None else None
+
+
+def builtin_answer_absent_nowait(name: str) -> bool:
+    """True when this home's plugins are loaded and no plugin command answers built-in *name* in a chat
+    (``register_command(answers_builtin=...)``). Never discovers."""
+    canonical = _builtin_name(name)
+    return _loaded_registry_nowait(
+        lambda manager: not any(e.get("answers_builtin") == canonical for e in manager._plugin_commands.values()))
+
+
+def get_builtin_answer_command(name: str) -> Optional[str]:
+    """The plugin command registered to answer built-in *name* (or an alias of it) in a chat, or None."""
+    canonical = _builtin_name(name)
+    if canonical is None:
+        return None
+    for command, entry in _ensure_plugins_discovered()._plugin_commands.items():
+        if entry.get("answers_builtin") == canonical:
+            return command
+    return None
+
+
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
     """Return a stable snapshot of callbacks registered for a hook."""
     return get_plugin_manager().iter_hook_callbacks(hook_name)

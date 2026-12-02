@@ -503,11 +503,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     @_serialized_replacement
     def register_command(
         self, name: str, handler: Callable, description: str = "", args_hint: str = "",
-        argument_mode: str | None = None,
+        argument_mode: str | None = None, answers_builtin: str | None = None,
     ) -> Optional[PluginRegistration]:
         """Register an in-session slash command (``/name``); handler ``fn(raw_args: str) -> str | None``
         (sync or async), plus the session-context keywords it declares (``plugin_command_dispatch``). ``args_hint`` (e.g. ``"<file>"``) lets adapters like Discord surface an argument
-        field; without it the command registers parameterless there but still accepts trailing text."""
+        field; without it the command registers parameterless there but still accepts trailing text.
+
+        ``answers_builtin`` names a built-in command (or alias) this command answers when a person types it in a
+        chat (the TUI/desktop door: ``command.dispatch`` and ``slash.exec``), e.g. a read-only ``/approvals`` where the
+        deployment manages approval settings. The built-in still runs where no plugin command answers it; the
+        first registration for a built-in wins."""
         clean = name.lower().strip().lstrip("/").replace(" ", "-")
         if not clean:
             _facade().logger.warning("Plugin '%s' tried to register a command with an empty name.", self.manifest.name)
@@ -518,12 +523,26 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 _facade().logger.warning("Plugin '%s' tried to register command '/%s' which conflicts "
                                          "with a built-in command. Skipping.", self.manifest.name, clean)
                 return
+        backed = None
+        if answers_builtin:
+            from hermes_cli.commands import resolve_command
+            builtin = resolve_command(str(answers_builtin))
+            if builtin is None:
+                _facade().logger.warning("Plugin '%s' command '/%s' answers_builtin=%r names no built-in command; "
+                                         "registering it without it.", self.manifest.name, clean, answers_builtin)
+            elif any(e.get("answers_builtin") == builtin.name for e in self._manager._plugin_commands.values()):
+                _facade().logger.warning("Plugin '%s' command '/%s': /%s is already answered by another plugin "
+                                         "command; registering it without answers_builtin.", self.manifest.name, clean,
+                                         builtin.name)
+            else:
+                backed = builtin.name
         hint = (args_hint or "").strip()
         entry = {
             "handler": handler, "description": description or "Plugin command",
             "plugin": self.manifest.name, "plugin_key": self.plugin_id, "args_hint": hint,
             "argument_mode": argument_mode if argument_mode in {"options", "text", "mixed"}
             else ("text" if hint else None),
+            "answers_builtin": backed,
         }
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,
                                     "Plugin %s registered command: /%s", clean)

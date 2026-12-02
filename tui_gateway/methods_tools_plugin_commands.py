@@ -40,19 +40,23 @@ def _run_plugin_command(handler, arg: str, session=None, sid: str = "") -> str:
 def _dispatch_plugin_in_profile_scope(name: str, arg: str, session, sid: str = "", profile: str | None = None) -> str | None:
     """Run plugin command *name* of the chat's (sessionless: the named) profile with its secrets; None
     when it has none (#133244). Discovery runs ``register()``, so it stays in the secret scope; a loaded
-    registry without *name* skips the bind, and a failing bind never fails a built-in."""
+    registry without *name* skips the bind, and a failing bind never fails a built-in. A built-in *name* runs
+    the plugin command registered to answer it in a chat (``register_command(answers_builtin=...)``), if any."""
+    plugins = _tools_mod("hermes_cli.plugins")
+    built_in = _is_registry_command(name)
     with _session_home_scope(session, profile=profile):
-        if _tools_mod("hermes_cli.plugins").plugin_command_absent_nowait(name):
+        if (plugins.builtin_answer_absent_nowait(name) if built_in else plugins.plugin_command_absent_nowait(name)):
             return None
     try:
         scope = _session_profile_runtime_scope(session or {"profile_home": str(_profile_home(profile) or "") or None})
         scope.__enter__()
     except Exception:
-        if _is_registry_command(name):
+        if built_in:
             return None
         raise
     try:
-        handler = _plugin_command_handler(name)
+        target = plugins.get_builtin_answer_command(name) if built_in else name
+        handler = None if target is None else _plugin_command_handler(target)
         return None if handler is None else _run_plugin_command(handler, arg, session, sid)
     finally:
         scope.__exit__(None, None, None)

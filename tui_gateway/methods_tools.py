@@ -542,7 +542,7 @@ _SKILL_WORKER_REFUSED = "skill command refused before process: /"
 
 def _skill_dispatch_or_refuse(rid, sid, base, arg):
     """Return command.dispatch's directive, or a hard error. Never an ok banner."""
-    dispatched = _methods["command.dispatch"](rid, {"name": base, "arg": arg, "session_id": sid})
+    dispatched = _methods["command.dispatch"](rid, {"name": base, "arg": arg, "session_id": sid, "_raw": True})
     if "error" in dispatched or (dispatched.get("result") or {}).get("type"):
         return dispatched
     return _err(rid, 4018, f"skill command: use command.dispatch for /{base}")
@@ -1002,6 +1002,11 @@ def _(rid, params: dict) -> dict:
                 if name in _SESSION_CONTROL_SLASHES and "error" not in res:
                     _publish_session_control_snapshot(params.get("session_id", ""), session)
                 return res
+    if not params.get("_raw") and not _is_registry_command(name):
+        # A caller using command.dispatch alone gets the same visible reply as the native slash worker.
+        from hermes_cli.cli_unknown_command import unknown_command_lines
+        from hermes_cli.commands import COMMANDS
+        return _exec_out(rid, "\n".join(unknown_command_lines("/" + name, COMMANDS)))
     return _err(rid, 4018, f"not a quick/plugin/bundle/skill command: {name}")
 
 
