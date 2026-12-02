@@ -1757,6 +1757,20 @@ _BEARER_RESIDUE_RE = re.compile(
 )
 
 
+def redact_transcript_excerpt(text: str, *, keep_phone_numbers: bool = False) -> str:
+    """Mask credentials before quoting old chat text. This opt-in display profile also
+    withholds ambiguous hashes and opaque IDs, and masks unterminated private keys.
+    Call before truncating the excerpt. As with the other shape matchers, this is
+    best-effort and does not make arbitrary transcripts safe to disclose.
+    """
+    from agent.redaction.transcript import mask_transcript_shapes
+
+    # Resolve exact values before a shape mask can split a registered secret.
+    text = redact_secret_source_values(redact_registered_vault_values(text))
+    return redact_credential_shapes(mask_transcript_shapes(text), force=True, file_read=True,
+                                   secret_file=True, redact_url_credentials=True, keep_phone_numbers=keep_phone_numbers)
+
+
 def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool = False) -> str:
     """The one scrub for text leaving the process for a remote reader (chat platforms, A2A peers,
     telemetry). ``redact_sensitive_text(force=True)`` — the only secret-pattern list — plus a bearer
