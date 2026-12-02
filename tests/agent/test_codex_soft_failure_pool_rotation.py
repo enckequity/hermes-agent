@@ -10,6 +10,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.agent_runtime_helpers import recover_with_credential_pool
 from agent.credential_pool import STATUS_EXHAUSTED, CredentialPool, PooledCredential
 from agent.turn_response_check import retry_invalid_response
@@ -102,3 +104,31 @@ def test_content_policy_soft_failure_leaves_pool_alone():
     assert agent.swapped_to == [] and agent.api_key == "tok-0-1234567890"
     assert all(e.last_status is None for e in pool.entries())
     agent._try_activate_fallback.assert_called()
+
+@pytest.mark.parametrize("as_object", [True, False], ids=["sdk", "raw-sse"])
+@pytest.mark.parametrize(("reset", "deadline"), [
+    ({"resets_at": 1_900_000_000, "resets_in_seconds": 45}, 1_900_000_000),
+    ({"reset_at": 1_800_000_000.5}, 1_800_000_000.5),
+    ({"resets_in_seconds": 45}, 1_700_000_045),
+    ({"retry_after": 90}, 1_700_000_090),
+])
+def test_soft_failure_keeps_typed_reset_for_native_recovery(as_object, reset, deadline, monkeypatch):
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.turn_recovery_codex import classify_codex_soft_failure
+
+    monkeypatch.setattr("time.time", lambda: 1_700_000_000)
+    error = {"code": "usage_limit_reached", "message": "Limit reached", **reset}
+    response = SimpleNamespace(status="failed", error=SimpleNamespace(**error) if as_object else error)
+    agent = SimpleNamespace(api_mode="codex_responses", provider="openai-codex", model="test",
+                            _extract_api_error_context=extract_api_error_context)
+    _, context = classify_codex_soft_failure(agent, response)
+    assert context["reason"] == "usage_limit_reached"
+    assert context["reset_at"] == deadline
+
+
+@pytest.mark.parametrize("value", [True, -5, float("inf"), float("nan"), 10**400])
+def test_unusable_numeric_reset_does_not_reach_cooldown(value):
+    from agent.turn_recovery_codex import _codex_soft_failure_error
+
+    error = {"code": "usage_limit_reached", "resets_in_seconds": value, "other": 123}
+    assert _codex_soft_failure_error(SimpleNamespace(error=error)) == {"code": "usage_limit_reached"}

@@ -1695,7 +1695,7 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 
-_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
+USAGE_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
 
 
@@ -1704,7 +1704,7 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
     if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
-    if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
+    if any(payload.get(f) not in (None, "") for payload in payloads for f in USAGE_RESET_FIELDS):
         return True
     if response_headers and hasattr(response_headers, "get"):
         return any(response_headers.get(h) not in (None, "") for h in _RESET_HEADERS)
@@ -1716,7 +1716,7 @@ def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> O
     message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
     from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
     for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
-        for name in _RESET_FIELDS:
+        for name in USAGE_RESET_FIELDS:
             value = payload.get(name)
             if value in (None, ""):
                 continue
