@@ -31,6 +31,40 @@ async def _authority(tmp_path, monkeypatch, answer):
 
 
 @pytest.mark.asyncio
+async def test_runs_admits_surface_on_its_api_turn(api, owner, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from gateway.platforms import api_server_runs
+
+    async def no_execution(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(api_server_runs, '_execute_run', no_execution)
+    api._api_key = 'local-surface-test-key'
+    app = web.Application()
+    app.router.add_post('/v1/runs', api._handle_runs)
+    headers = {'Authorization': 'Bearer ' + api._api_key}
+    async with TestClient(TestServer(app)) as client:
+        body = {'input': 'hello', 'session_id': 'api-surface'}
+        keyed = {**headers, 'Idempotency-Key': 'fixture-spoken-turn'}
+        spoken = {**body, 'surface': 'voice-live', 'voice_context': 'hello'}
+        accepted = await client.post('/v1/runs', json=spoken, headers=keyed)
+        assert accepted.status == 202, await accepted.text()
+        retry = await client.post('/v1/runs', json=spoken, headers=keyed)
+        assert retry.status == 202 and (await retry.json())['run_id'] == (await accepted.json())['run_id']
+        conflict = await client.post('/v1/runs', json={**spoken, 'interrupted': True}, headers=keyed)
+        assert conflict.status == 409, await conflict.text()
+        plain = await client.post('/v1/runs', json=body, headers=headers)
+        assert plain.status == 202, await plain.text()
+        refused = await client.post('/v1/runs', json={**body, 'surface': 'hud', 'voice_context': 'hello'},
+                                    headers=headers)
+        assert refused.status == 400, await refused.text()
+    rows = owner.persistence.admissions.list(session_id='api-surface', pending_only=False)
+    assert [row.payload.get('surface_v1') for row in rows] == [
+        {'surface': 'voice-live', 'voice_context': 'hello'}, None]
+
+
+@pytest.mark.asyncio
 async def test_surface_fields_are_admitted_and_scoped_to_their_own_turn(tmp_path, monkeypatch):
     from gateway.session_controls import AuthorityConnection
     from gateway.session_surface import surface_turn_note

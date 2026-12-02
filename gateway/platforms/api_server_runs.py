@@ -616,6 +616,7 @@ class _RunLaunch:
     turn_author: Optional[dict[str, Any]] = None  # memory-attribution label only; grants nothing
     admission: Any = None
     walked_from: Optional[str] = None  # the swept stored session the chain moved past (``bind_api_steps``)
+    surface_fields: Optional[dict[str, Any]] = None  # raw per-turn client surface (``admit_surface`` validates it)
 
     @property
     def approval_session_key(self) -> str:
@@ -767,7 +768,7 @@ async def _admit_run_to_authority(
             launch.admission = await admit_api_turn_async(self, user_message=launch.user_message,
                 conversation_history=launch.conversation_history, active_run_id=run_id,
                 run_owner_scope=self._run_owners[run_id],
-                turn_author=launch.turn_author,
+                turn_author=launch.turn_author, surface_fields=launch.surface_fields,
                 history_from_session=session_history_delivery,
                 session_history_delivery='1' if session_history_delivery else '',
                 bind_declared_conversation=_declared_selected, walked_from=launch.walked_from,
@@ -820,6 +821,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     user_message, input_err = _run_user_message(raw_input, _openai_error)
     if input_err is not None:
         return input_err
+    from gateway.session_surface import submit_surface_fields
     try:
         turn_author = _api_server._request_turn_author(body)
     except ValueError as exc:
@@ -900,7 +902,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
             **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
         request_profile=_api_server._api_request_profile.get(),
-        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
+        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None,
+        surface_fields=submit_surface_fields(body) or None)
     # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
     # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.

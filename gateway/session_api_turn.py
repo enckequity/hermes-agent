@@ -182,6 +182,10 @@ def admit_api_steps(adapter, **kwargs):
     existing = store.sessions.get(sid)
     if existing is not None and existing.source not in ('api_server', 'bot_room'):
         raise AuthorityRefusal('permission_denied')
+    if kwargs.get('surface_fields'):
+        # A spoken or HUD client's per-turn surface rides the admission row exactly as on ``prompt.submit``.
+        from gateway.session_surface import admit_surface
+        payload.update(admit_surface(kwargs['surface_fields']))
     if kwargs.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         author = parse_turn_author(kwargs['turn_author'])
