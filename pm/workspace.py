@@ -48,7 +48,7 @@ def member_sources(plugin_dirs) -> dict[Path, Path]:
     return {Path(identity).resolve(): Path(source).resolve() for identity, source in rows}
 
 
-def members_stamp(plugin_dirs) -> str:
+def members_stamp(plugin_dirs, *, portable: bool = False) -> str:
     """Hash the member inputs copied into a generation, independent of staging paths.
 
     A metadata-only member counts by its content key (``_shared_member_key``), once however many
@@ -62,7 +62,7 @@ def members_stamp(plugin_dirs) -> str:
         if inputs is not None:
             shared.add(_shared_member_key(identity, inputs))
             continue
-        h.update(str(identity).encode("utf-8"))
+        h.update((identity.name if portable else str(identity)).encode("utf-8"))
         h.update(b"\0")
         for source in declaration.files:
             h.update(source.name.encode("utf-8"))
@@ -83,6 +83,11 @@ def members_stamp(plugin_dirs) -> str:
         h.update(key.encode("utf-8"))
         h.update(b"\0")
     return h.hexdigest()
+
+
+def packaged_member_stamps(plugin_dirs) -> set[str]:
+    """Content identities for a sealed build whose members may be enabled in different homes."""
+    return {members_stamp({identity: source}, portable=True) for identity, source in member_sources(plugin_dirs).items()}
 
 
 # What uv reads from a metadata-only (virtual) member: it never builds one, so no other file of

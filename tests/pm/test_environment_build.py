@@ -846,3 +846,63 @@ def test_no_config_drops_bridged_index_settings_from_child_env(tmp_path):
     bridged = run()
     assert bridged.returncode == 1, "default path must keep the bridge"
     assert "UV_INDEX_URL" in bridged.stderr, bridged.stderr
+
+
+def test_packaged_generation_accepts_only_members_in_the_built_union(locked_project, build_worker, tmp_path, monkeypatch):
+    import pm
+    from pm import paths
+    from pm.build_env import main as build_env
+    from pm.environments import selected_venv
+    from tests.pm.test_workspace_build_inputs import _buildable_source
+
+    source, _, env = locked_project
+    member = source / "member"
+    buildable = tmp_path / "replay-plugin"
+    _buildable_source(buildable)
+    (buildable / "plugin.yaml").write_text("name: replay-plugin\nversion: '1.0'\n", encoding="utf-8")
+    manifest = source / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('[tool.uv.workspace]\nmembers=["member"]\n', ""), encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: source)
+    pm.lock_project(source, offline=True, explicit=True)
+    pm.sync_venv(["chosen"], explicit=True, plugins=Members([member, buildable]))
+    built = selected_venv(source)
+    python = built / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    assert _run([str(python), "-I", "-c", "import member_dep, replay_plugin; print(member_dep.__version__, replay_plugin.VALUE)"],
+                cwd=tmp_path, env=env) == "1.0 recorded plugin bytes"
+    (tmp_path / "manifest.json").write_text(json.dumps({"repo": source.name, "venv": str(built.relative_to(tmp_path)),
+                                                        "store": "store"}), encoding="utf-8")
+    packaged = ["--source", str(source), "--record-packaged-generation"]
+    with pytest.raises(SystemExit):
+        build_env([*packaged, str(member)])
+    assert build_env([*packaged, str(member), str(buildable)]) == 0
+
+    home = tmp_path / "customer-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    assert selected_venv(source) == built
+    assert pm.venv_is_current()
+    live = home / "plugins" / "member"
+    shutil.copytree(member, live)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [member]\n", encoding="utf-8")
+    assert pm.venv_is_current()
+    mounted = home / "plugins" / buildable.name
+    shutil.copytree(buildable, mounted)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [member, replay-plugin]\n", encoding="utf-8")
+    from pm.workspace import build_member_dirs
+    assert set(build_member_dirs(["chosen"])) == {live, mounted}
+    assert pm.venv_is_current()
+    module = mounted / "replay_plugin" / "values.py"
+    old = module.read_text(encoding="utf-8")
+    module.write_text("VALUE = 'not in the shipped wheel'\n", encoding="utf-8")
+    assert not pm.venv_is_current()
+    module.write_text(old, encoding="utf-8")
+    assert pm.venv_is_current()
+    plugin_project = live / "pyproject.toml"
+    original = plugin_project.read_text(encoding="utf-8")
+    plugin_project.write_text(original.replace("member-dep==1.0", "member-dep==1.1"), encoding="utf-8")
+    assert not pm.venv_is_current()
+    plugin_project.write_text(original, encoding="utf-8")
+    assert pm.venv_is_current()
+    (source / "uv.lock").write_text("", encoding="utf-8")
+    assert not pm.venv_is_current()
