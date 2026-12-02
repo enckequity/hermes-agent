@@ -395,8 +395,13 @@ def _prompt_frame(authority, ref, row, worker, frame):
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields.update(('pattern_key', 'pattern_keys'))
         data = frame.get('data')
         if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
+            raise AuthorityRefusal('invalid_worker_frame')
+        keys = data.get('pattern_keys', [])
+        if (not isinstance(data.get('pattern_key', ''), str) or not isinstance(keys, list)
+                or not all(isinstance(key, str) for key in keys)):
             raise AuthorityRefusal('invalid_worker_frame')
         prompt_id = data.get('request_id')
     else:

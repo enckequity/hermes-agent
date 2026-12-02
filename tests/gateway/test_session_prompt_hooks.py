@@ -383,3 +383,52 @@ def test_a_plugin_declaring_both_hooks_validates(tmp_path):
         "    ctx.register_hook('on_session_prompt_settled', seen)\n", encoding="utf-8")
     report = doctor_plugin(root)
     assert report.ok, report.format_text()
+
+def test_managed_approval_keys_follow_the_exact_prompt_and_generation(owner, plugin, monkeypatch):
+    from agent.managed_worker import WorkerControls
+    from approval import gate
+    from gateway.session_managed_worker import _prompt_frame
+
+    frames = []
+    def send(kind, *, data):
+        frames.append({"type": kind, "data": data})
+    child = SimpleNamespace(channel=SimpleNamespace(send=send), route="route")
+    monkeypatch.setattr(gate, "ack_gateway_approval", lambda *args: True)
+    worker = SimpleNamespace(respond=lambda *args: None)
+    ref, row = SimpleNamespace(session_id="s"), {"generation": owner.generation}
+    for request_id, key in (("first", "plugin_rule:fixture-one"), ("second", "plugin_rule:fixture-two")):
+        WorkerControls.approval(child, {"request_id": request_id, "command": "fixture", "description": "confirm",
+                                       "pattern_key": key, "pattern_keys": [key, "fixture-detail"],
+                                       "allow_session": False, "allow_permanent": False})
+        _prompt_frame(owner.authority, ref, row, worker, frames.pop())
+    for request_id, key in (("second", "plugin_rule:fixture-two"), ("first", "plugin_rule:fixture-one")):
+        [opened] = plugin.wait(OPENED, prompt_id=request_id)
+        pending = owner.live.controls.pending[request_id][1]
+        assert pending["pattern_key"] == key
+        assert pending["pattern_keys"] == [key, "fixture-detail"]
+        assert opened["params"]["pattern_keys"] == pending["pattern_keys"]
+        assert (opened["session_id"], opened["execution_generation"], opened["prompt_id"]) == ("s", owner.generation, request_id)
+        assert pending["choices"] == ["once", "deny"]
+
+@pytest.mark.parametrize("metadata, expected", [
+    ({"pattern_key": "fixture-one"}, {"pattern_key": "fixture-one", "pattern_keys": ["fixture-one"]}),
+    ({"pattern_keys": ["fixture-two"]}, {"pattern_key": "fixture-two", "pattern_keys": ["fixture-two"]}),
+    ({}, {}),
+    ({"pattern_key": "fixture-one", "pattern_keys": ["fixture-one", TOKEN]}, {}),
+])
+def test_approval_prompt_keeps_only_complete_display_safe_key_sets(owner, metadata, expected):
+    data = {"request_id": "fixture", "command": "fixture", **metadata}
+    owner.authority.register_approval("s", owner.generation, "route", data)
+    prompt = owner.live.controls.pending["fixture"][1]
+    assert {key: prompt[key] for key in ("pattern_key", "pattern_keys") if key in prompt} == expected
+
+
+@pytest.mark.parametrize("metadata", [{"pattern_key": 1}, {"pattern_keys": "fixture"}, {"pattern_keys": [42]}])
+def test_managed_approval_refuses_malformed_key_metadata(owner, metadata):
+    from persistence.core.errors import AuthorityRefusal
+    from gateway.session_managed_worker import _prompt_frame
+    with pytest.raises(AuthorityRefusal, match="invalid_worker_frame"):
+        _prompt_frame(owner.authority, SimpleNamespace(session_id="s"), {"generation": owner.generation},
+                      SimpleNamespace(respond=lambda *args: None),
+                      {"type": "approval", "data": {"request_id": "fixture", **metadata}})
+    assert "fixture" not in owner.live.controls.pending

@@ -349,10 +349,15 @@ def test_run_status_reports_waiting_for_approval_while_a_prompt_is_pending(api, 
     row = owner.persistence.admissions.claim(epoch=owner.epoch, session_id=ref.session_id)
     assert run_projection(api, 'run_wait')['status'] == 'running'
     live = owner.sessions[ref.session_id]
-    owner.register_approval(ref.session_id, row.generation, live.route, {'request_id': 'approve-me', 'command': 'x'})
+    owner.register_approval(ref.session_id, row.generation, live.route, {
+        'request_id': 'approve-me', 'command': 'fixture', 'pattern_key': 'fixture', 'pattern_keys': ['fixture', 'detail'],
+    })
     live.controls.remote_responders['approve-me'] = lambda *answer: None
     projected = run_projection(api, 'run_wait')
     assert [p['prompt_id'] for p in projected['pending_controls']] == ['approve-me']
+    [prompt] = projected['pending_controls']
+    assert (prompt['execution_generation'], prompt['pattern_key'], prompt['pattern_keys']) == (
+        row.generation, 'fixture', ['fixture', 'detail'])
     assert projected['status'] == 'waiting_for_approval'
 
 

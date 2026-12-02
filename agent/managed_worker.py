@@ -301,6 +301,7 @@ class WorkerControls:
     def approval(self, data):
         from approval.gate import ack_gateway_approval
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields.update(('pattern_key', 'pattern_keys'))
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
         ack_gateway_approval(self.route, data['request_id'])
 
