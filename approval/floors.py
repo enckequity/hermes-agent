@@ -29,8 +29,21 @@ def _match_user_deny_rule(command: str) -> str | None:
     yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
     the dangerous-pattern detector uses so quoting tricks (``r\\m``,
     ``git st""atus``) can't sidestep a rule."""
+    return _match_user_rule("deny", command)
+
+
+def _match_user_ask_rule(command: str) -> str | None:
+    """Return the matching ``approvals.ask`` glob, or None. The prompting counterpart of
+    ``approvals.deny``: a match is one more dangerous-command finding (it asks, or the smart
+    reviewer judges it), so an operator can require consent for commands the built-in patterns
+    leave alone (``rm *``, ``shred *``, ``gh repo delete*``). It never bypasses yolo / mode=off
+    or the permanent allowlist, and it never blocks by itself. Matched like ``approvals.deny``."""
+    return _match_user_rule("ask", command)
+
+
+def _match_user_rule(key: str, command: str) -> str | None:
     try:
-        deny_patterns = _ctx._get_approval_config().get("deny") or []
+        deny_patterns = _ctx._get_approval_config().get(key) or []
     except Exception:
         return None
     globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]

@@ -3298,6 +3298,20 @@ approvals:
 
 Patterns are case-insensitive fnmatch globs and must be quoted in YAML (a bare leading `*` is a parse error). See [Security — User-Defined Deny Rules](./security.md#user-defined-deny-rules-approvalsdeny) for details.
 
+### Ask rules
+
+`approvals.ask` takes globs in the same form, but a match **asks** instead of blocking. Use it for commands the built-in dangerous-command patterns leave alone that you still want to consent to, such as a plain single-file delete:
+
+```yaml
+approvals:
+  ask:
+    - "rm *"
+    - "shred *"
+    - "gh repo delete*"
+```
+
+A match is treated like any other dangerous-command finding: it prompts (`mode: manual`), or the smart reviewer judges it (`mode: smart`), and a session or always answer covers that rule. `--yolo` and `mode: off` still bypass it, and `hermes approvals test` reports it as `ask-approval`.
+
 ### Custom smart-approval policy
 
 `approvals.smart_policy` lets you append your own rules to the smart-approval reviewer's instructions. When set, the text is added to the guardian LLM's system prompt (the trusted channel — never alongside the untrusted command text), so you can tighten or relax its judgment for your environment without editing code:

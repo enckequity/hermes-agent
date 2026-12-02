@@ -1632,6 +1632,9 @@ DEFAULT_CONFIG = {
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
         # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
         "deny": [],
+        # Globs in the same form that ASK instead (the built-in dangerous patterns leave e.g. a plain `rm file` alone):
+        # a match is one more approval finding — smart mode's reviewer judges it, yolo/mode=off still bypass it.
+        "ask": [],
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)

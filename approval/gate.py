@@ -33,7 +33,7 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.floors import (
-    _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
+    _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_ask_rule, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
@@ -798,12 +798,24 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
+        is_dangerous, pattern_key, description = _user_ask_finding(command)
+    if not is_dangerous:
         return []
     findings = [(pattern_key, description)] + [
         (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
     return findings
+
+
+def _user_ask_finding(command: str) -> tuple[bool, str | None, str | None]:
+    """``detect_dangerous_command``'s shape for an ``approvals.ask`` match (checked only when no
+    built-in pattern matched): the glob is its own pattern key, so a session/always answer
+    covers that rule."""
+    rule = _match_user_ask_rule(command)
+    if rule is None:
+        return False, None, None
+    return True, f"approvals.ask:{rule}", f"matches approvals.ask rule '{rule}'"
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:

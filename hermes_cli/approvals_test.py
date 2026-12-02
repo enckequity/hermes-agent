@@ -118,6 +118,9 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
 
     # 7. Dangerous-pattern detection → would prompt.
     is_dangerous, pattern_key, description = approval_detection.detect_dangerous_command(command)
+    if not is_dangerous:
+        from approval.gate import _user_ask_finding
+        is_dangerous, pattern_key, description = _user_ask_finding(command)
     if is_dangerous and unread:
         return result(
             "ask-approval", rule=description,
