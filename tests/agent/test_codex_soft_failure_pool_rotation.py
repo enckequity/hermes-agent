@@ -111,6 +111,8 @@ def test_content_policy_soft_failure_leaves_pool_alone():
     ({"reset_at": 1_800_000_000.5}, 1_800_000_000.5),
     ({"resets_in_seconds": 45}, 1_700_000_045),
     ({"retry_after": 90}, 1_700_000_090),
+    ({"resets_in_seconds": 0}, 1_700_000_000),
+    ({"retry_after": 0}, 1_700_000_000),
 ])
 def test_soft_failure_keeps_typed_reset_for_native_recovery(as_object, reset, deadline, monkeypatch):
     from agent.agent_runtime_helpers import extract_api_error_context
@@ -122,6 +124,9 @@ def test_soft_failure_keeps_typed_reset_for_native_recovery(as_object, reset, de
     agent = SimpleNamespace(api_mode="codex_responses", provider="openai-codex", model="test",
                             _extract_api_error_context=extract_api_error_context)
     _, context = classify_codex_soft_failure(agent, response)
+    raised = Exception("Limit reached")
+    raised.body = {"error": error}
+    assert context == extract_api_error_context(raised)
     assert context["reason"] == "usage_limit_reached"
     assert context["reset_at"] == deadline
 

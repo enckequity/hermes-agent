@@ -102,7 +102,7 @@ def _codex_soft_failure_error(response: Any) -> dict[str, Any]:
     else:
         fields = {"message": str(error_obj)}
     return {k: v for k, v in fields.items() if (isinstance(v, str) and v.strip())
-            or (k in USAGE_RESET_FIELDS and type(v) in (int, float) and 0 < v <= sys.float_info.max)}
+            or (k in USAGE_RESET_FIELDS and type(v) in (int, float) and 0 <= v <= sys.float_info.max)}
 
 
 class _CodexSoftFailure(Exception):
