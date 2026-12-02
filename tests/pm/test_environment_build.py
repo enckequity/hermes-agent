@@ -915,6 +915,17 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     from pm.workspace import build_member_dirs
     assert set(build_member_dirs(["chosen"])) == {live, mounted}
     assert pm.venv_is_current()
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")  # installs on: the member union decides, as before
+    assert not pm.venv_is_current()
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    unshipped = home / "plugins" / "other-plugin"
+    shutil.copytree(buildable, unshipped)
+    (unshipped / "plugin.yaml").write_text("name: other-plugin\nversion: '1.0'\n", encoding="utf-8")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [member, replay-plugin, other-plugin]\n", encoding="utf-8")
+    assert not pm.venv_is_current()  # a member the image never built is not covered
+    (home / "config.yaml").write_text("plugins:\n  enabled: [member, replay-plugin]\n", encoding="utf-8")
+    shutil.rmtree(unshipped)
+    assert pm.venv_is_current()
     module = mounted / "replay_plugin" / "values.py"
     old = module.read_text(encoding="utf-8")
     module.write_text("VALUE = 'not in the shipped wheel'\n", encoding="utf-8")

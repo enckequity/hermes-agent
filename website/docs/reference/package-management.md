@@ -629,6 +629,9 @@ remain Nix-owned: `nix develop` still builds its dependencies with uv2nix, then
 re-homes that venv onto the interpreter `pm/lock.json` pins (uv2nix cannot build
 against a tarball interpreter). The shell's uv, node, npm, ripgrep and ffmpeg are
 the lock's builds too.
+Package-manager commands for unrelated projects or agent
+sandboxes do not manage Hermes itself.
+
 A sealed image that ships a PM-built plugin environment can record the exact members it includes.
 Build the union with `pm.sync_venv(..., plugins=Members(member_dirs), explicit=True)` and point
 the payload manifest's `venv` at that generation inside the payload. Keep the generation and its
@@ -640,13 +643,11 @@ python -m pm.build_env --source /opt/hermes --record-packaged-generation /build/
 
 PM checks that those source trees match the generation it resolved before publishing its selection
 to the payload store. Buildable members must contain regular source files and directories without
-symlinks. Dependency declarations must use the registry without source overrides. When runtime installs are disabled, a workspace can enable any subset of the
+symlinks. Dependency declarations must use the registry without source overrides.
+When runtime installs are disabled, a workspace can enable any subset of the
 same members. A member moved to another profile retains its identity. A changed build input, an
 unrecorded member, or a changed core lock reports drift. Later writable generations use their own
 recorded selection.
-
-Package-manager commands for unrelated projects or agent
-sandboxes do not manage Hermes itself.
 
 ## Commands
 
