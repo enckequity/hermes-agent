@@ -134,10 +134,12 @@ def apply_tool_request_middleware(
 
 
 def run_llm_execution_middleware(
-    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
-    """Run provider execution through registered LLM execution middleware."""
+    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], *,
+    _direct_call: Callable[[dict[str, Any]], Any] | None = None, **context: Any,
+) -> Any:
+    """Run provider execution through middleware; only an empty chain may use a direct observer."""
     return _run_execution_chain(
-        LLM_EXECUTION_MIDDLEWARE, next_call,
+        LLM_EXECUTION_MIDDLEWARE, next_call, _direct_call=_direct_call,
         request=request, original_request=context.pop("original_request", request), **context)
 
 
@@ -159,7 +161,7 @@ class _DownstreamExecutionError(Exception):
         self.original = original
 
 
-def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwargs: Any) -> Any:
+def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *, _direct_call=None, **kwargs: Any) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
@@ -167,7 +169,7 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
     manager = _delivery_manager()
     callbacks = list(manager._middleware.get(kind, []))
     if not callbacks:
-        return terminal_call(kwargs[payload_key])
+        return (_direct_call or terminal_call)(kwargs[payload_key])
 
     def call_at(index: int, payload: Any) -> Any:
         if index >= len(callbacks):

@@ -78,6 +78,9 @@ def _fire_post_api_request_hook(
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            content = assistant_message.content
+            complete = ((finish_reason == "stop" and isinstance(content, str) and content.strip())
+                        or (finish_reason == "tool_calls" and getattr(assistant_message, "tool_calls", None)))
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,
@@ -108,10 +111,7 @@ def _fire_post_api_request_hook(
                 assistant_content_chars=len(assistant_message.content or ""),
                 assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
                 moa_references=_moa_reference_metrics_for_hook(agent),
-                fallback_entry=fallback_entry if (
-                    finish_reason == "stop" and (assistant_message.content or "").strip()
-                    or finish_reason == "tool_calls" and getattr(assistant_message, "tool_calls", None)
-                ) else None,
+                **({"fallback_entry": fallback_entry} if complete and fallback_entry is not None else {}),
             )
     except Exception:
         pass

@@ -77,13 +77,13 @@ def perform_api_call(
     interrupted: Any,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
-    response = provider_response = None
+    response = None
     fallback_entry = None
 
     def _verdict(action: str) -> ApiCallVerdict:
         return ApiCallVerdict(
             action=action, response=response, thinking_spinner=thinking_spinner,
-            interrupted=interrupted, fallback_entry=fallback_entry if response is provider_response else None,
+            interrupted=interrupted, fallback_entry=fallback_entry,
         )
 
     def _stop_spinner():
@@ -128,15 +128,19 @@ def perform_api_call(
         )
 
     def _observe_provider_call(kwargs):
-        nonlocal provider_response, fallback_entry
+        nonlocal fallback_entry
         from agent.route_binding import confirmed_fallback_entry
         from agent.route_verdicts import route_visit
-        from agent.relay_runtime import get_runtime
+        from agent.relay_runtime import active_turn, get_runtime
 
         # Managed Relay can independently replace a provider result. Its execution needs its
         # own positive receipt before a plugin can attribute one of those replies to an entry.
         before = confirmed_fallback_entry(agent, kwargs)
-        if before and get_runtime(create=False) is None:
+        if not before:
+            return _perform_api_call(kwargs)
+        turn = active_turn(agent.session_id)
+        host = (turn.lease.live_runtime() if turn else None) or get_runtime(create=False)
+        if host is None or not host.managed_execution_enabled():
             visit = route_visit(agent)
             provider_response = _perform_api_call(kwargs)
             if visit == route_visit(agent) and before == confirmed_fallback_entry(agent, kwargs):
@@ -156,7 +160,7 @@ def perform_api_call(
             _model_request_active.set()
     try:
         response = run_llm_execution_middleware(
-            api_kwargs, _observe_provider_call, original_request=_original_api_kwargs,
+            api_kwargs, _perform_api_call, _direct_call=_observe_provider_call, original_request=_original_api_kwargs,
             task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
