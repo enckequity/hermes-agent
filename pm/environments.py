@@ -232,6 +232,29 @@ def payload_venv(project_root: Path) -> Path | None:
     return _payload_path(payload[1], venv, "environment") if venv else None
 
 
+def payload_facts_path(project_root: Path) -> Path | None:
+    """Facts in the store explicitly shipped by the sealed payload."""
+    payload = _payload_manifest(Path(project_root).resolve())
+    store = payload[0].get("store") if payload else None
+    if not store:
+        return None
+    path = _payload_path(payload[1], store, "store") / "facts.json"
+    return path if path.resolve() == path else None
+
+
+def payload_generation_lock(project_root: Path) -> Path | None:
+    """The intact workspace beside the generation named by the payload."""
+    environment = payload_venv(project_root)
+    if environment is None or environment.name != "venv" or not (environment / "pyvenv.cfg").is_file():
+        return None
+    workspace = environment.parent / "workspace"
+    for name in ("uv.lock", "pyproject.toml"):
+        path = workspace / name
+        if path.resolve() != path or not path.is_file():
+            return None
+    return workspace / "uv.lock"
+
+
 def _payload_hermes_command(root: Path) -> Path | None:
     payload = _payload_manifest(root)
     command = payload[0].get("runtime", {}).get("commands", {}).get("hermes") if payload else None

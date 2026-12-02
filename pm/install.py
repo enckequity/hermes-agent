@@ -775,7 +775,7 @@ def _carried(package, recorded: list[str]) -> list[str]:
 def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candidates | None = None,
                     project_root: Path | None = None) -> bool:
     """Probe the requested union without changing recorded dependency state."""
-    from pm.environments import payload_root, payload_venv, runtime_facts_path, store_root
+    from pm.environments import payload_facts_path, payload_generation_lock, payload_root, payload_venv, runtime_facts_path
     from pm.packages import Venv
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
@@ -795,7 +795,7 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
     enabled = sorted(set(_carried(package, fact["extras"])) | set(extras or []))
     if ("packaged_selection" in fact and plugins is None and not extras and sealed() and not lazy_installs_allowed()
             and not runtime_facts_path(root).is_file() and payload_venv(root) is not None
-            and paths.store_root() == store_root(root, honor_runtime_override=False)):
+            and paths.facts_path().resolve() == payload_facts_path(root)):
         from pm.workspace import build_member_dirs, packaged_member_stamps
 
         packaged = fact["packaged_selection"]
@@ -803,7 +803,7 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
         if not isinstance(shipped, list) or not all(isinstance(value, str) for value in shipped):
             raise ValueError("invalid packaged plugin member selection")
         environment = payload_venv(root)
-        if packaged.get("venv") != environment.relative_to(payload_root(root)).as_posix():
+        if payload_generation_lock(root) is None or packaged.get("venv") != environment.relative_to(payload_root(root)).as_posix():
             return False
         if not packaged_member_stamps(build_member_dirs(enabled)).issubset(shipped):
             return False

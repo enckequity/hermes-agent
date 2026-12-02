@@ -28,11 +28,14 @@ def _record_selection(source: Path, extras: list[str]) -> None:
 
 def record_packaged_generation(source: Path, members: list[Path]) -> None:
     """Publish the selection of a verified PM generation used as a sealed payload's own venv."""
-    from pm import paths
     import shutil
     from tempfile import TemporaryDirectory
 
-    from pm.environments import payload_root, payload_venv, runtime_facts_path, store_root
+    from pm import paths
+    from pm.environments import (
+        install_state_dir, payload_facts_path, payload_generation_lock, payload_root, payload_venv, runtime_facts_path,
+    )
+    from pm.filesystem import is_junction
     from pm.lock import Facts
     from pm.packages import Venv
     from pm.workspace import _member_ignored, packaged_member_stamps
@@ -40,21 +43,29 @@ def record_packaged_generation(source: Path, members: list[Path]) -> None:
     source = source.resolve()
     if source != paths.repo_root().resolve():
         raise ValueError("package the executing checkout's dependency generation")
-    if paths.store_root() != store_root(source, honor_runtime_override=False):
+    if paths.facts_path().resolve() != payload_facts_path(source):
         raise ValueError("the build must publish to the sealed payload store")
     fact = Facts(runtime_facts_path(source), strict=True).get("venv") or {}
     environment = payload_venv(source)
-    if (environment is None or not fact.get("environment") or Path(fact["environment"]).resolve() != environment
-            or not (environment / "pyvenv.cfg").is_file() or not fact.get("resolved_lock")
-            or not Path(fact["resolved_lock"]).is_file()):
+    lock = payload_generation_lock(source)
+    if (environment is None or environment.parent.parent != (install_state_dir(source) / "environments").resolve()
+            or not fact.get("environment") or Path(fact["environment"]).resolve() != environment
+            or lock is None or not fact.get("resolved_lock") or Path(fact["resolved_lock"]).resolve() != lock):
         raise ValueError("the payload must ship the environment of the recorded PM generation")
     extras = fact["extras"]
     package = Venv(source)
     # Compare and export the very same member bytes, even if a build input changes meanwhile.
+    def ignore(directory, names):
+        ignored = _member_ignored(directory, names)
+        # shutil.copytree follows Windows junctions even with symlinks=True.
+        if any(is_junction(Path(directory) / name) for name in names if name not in ignored):
+            raise ValueError("packaged member contains a junction")
+        return ignored
+
     with TemporaryDirectory() as temp:
         staged = {}
         for index, member in enumerate(members):
-            staged[member] = shutil.copytree(member, Path(temp) / str(index), symlinks=True, ignore=_member_ignored)
+            staged[member] = shutil.copytree(member, Path(temp) / str(index), symlinks=True, ignore=ignore)
         packaged = {"venv": environment.relative_to(payload_root(source)).as_posix(),
                     "members": sorted(packaged_member_stamps(staged)),
                     "core_stamp": package.expected_stamp(extras, plugin_dirs=[])}

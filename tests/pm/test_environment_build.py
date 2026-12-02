@@ -852,7 +852,7 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     import pm
     from pm import paths
     from pm.build_env import main as build_env
-    from pm.environments import selected_venv
+    from pm.environments import runtime_facts_path, selected_venv
     from tests.pm.test_workspace_build_inputs import _buildable_source
 
     source, _, env = locked_project
@@ -869,18 +869,41 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     python = built / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     assert _run([str(python), "-I", "-c", "import member_dep, replay_plugin; print(member_dep.__version__, replay_plugin.VALUE)"],
                 cwd=tmp_path, env=env) == "1.0 recorded plugin bytes"
-    (tmp_path / "manifest.json").write_text(json.dumps({"repo": source.name, "venv": str(built.relative_to(tmp_path)),
-                                                        "store": "store"}), encoding="utf-8")
+    payload = tmp_path / "manifest.json"
+    fields = {"repo": source.name, "venv": str(built.relative_to(tmp_path))}
+    payload.write_text(json.dumps(fields), encoding="utf-8")
     packaged = ["--source", str(source), "--record-packaged-generation"]
+    full = [*packaged, str(member), str(buildable)]
+    with pytest.raises(SystemExit):
+        build_env(full)
+    payload.write_text(json.dumps({**fields, "store": "store"}), encoding="utf-8")
+    recorded = runtime_facts_path(source)
+    initial = recorded.read_bytes()
+    mismatched = json.loads(initial)
+    mismatched["packages"]["venv"]["resolved_lock"] = str(source / "uv.lock")
+    recorded.write_text(json.dumps(mismatched), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        build_env(full)
+    recorded.write_bytes(initial)
     with pytest.raises(SystemExit):
         build_env([*packaged, str(member)])
-    assert build_env([*packaged, str(member), str(buildable)]) == 0
+    assert build_env(full) == 0
 
     home = tmp_path / "customer-home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
     assert selected_venv(source) == built
+    assert pm.venv_is_current()
+    payload.write_text(json.dumps(fields), encoding="utf-8")
+    assert not pm.venv_is_current()
+    payload.write_text(json.dumps({**fields, "store": "store"}), encoding="utf-8")
+    for name in ("uv.lock", "pyproject.toml"):
+        workspace_input = built.parent / "workspace" / name
+        saved = workspace_input.read_bytes()
+        workspace_input.unlink()
+        assert not pm.venv_is_current()
+        workspace_input.write_bytes(saved)
     assert pm.venv_is_current()
     live = home / "plugins" / "member"
     shutil.copytree(member, live)
@@ -899,10 +922,16 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     module.write_text(old, encoding="utf-8")
     assert pm.venv_is_current()
     if os.name != "nt":  # Creating a symlink on Windows requires a separate privilege.
-        (mounted / "external").symlink_to(tmp_path)
-        with pytest.raises(ValueError, match="symlink outside"):
+        alias = mounted / "alias"
+        for target in (mounted / "replay_plugin", mounted, tmp_path):
+            alias.symlink_to(target, target_is_directory=True)
+            with pytest.raises(ValueError, match="contains a symlink"):
+                pm.venv_is_current()
+            alias.unlink()
+        alias.symlink_to(module)
+        with pytest.raises(ValueError, match="contains a symlink"):
             pm.venv_is_current()
-        (mounted / "external").unlink()
+        alias.unlink()
     plugin_project = live / "pyproject.toml"
     original = plugin_project.read_text(encoding="utf-8")
     plugin_project.write_text(original.replace("member-dep==1.0", "member-dep==1.1"), encoding="utf-8")
@@ -911,3 +940,19 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     assert pm.venv_is_current()
     (source / "uv.lock").write_text("", encoding="utf-8")
     assert not pm.venv_is_current()
+
+
+@pytest.mark.parametrize("extra", [
+    '[tool.uv.sources]\nother = { path = "../other" }',
+    '[tool.uv.sources]\nother = [{ path = "/opt/other" }]',
+    '[project.optional-dependencies]\na = ["other @ file:///opt/other"]',
+    '[dependency-groups]\ndev = ["other @ file:///opt/other"]',
+])
+def test_packaged_members_require_self_contained_sources(tmp_path, extra):
+    from pm.workspace import packaged_member_stamps
+
+    member = tmp_path / "plugin"
+    member.mkdir()
+    (member / "pyproject.toml").write_text('[project]\nname="plugin"\nversion="1"\n' + extra, encoding="utf-8")
+    with pytest.raises(ValueError, match="dependency sources|registry dependencies"):
+        packaged_member_stamps([member])

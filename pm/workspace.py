@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from pm.environment import PythonEnvironment  # noqa: TID251
 
 from pm import paths
-from pm.filesystem import long_root
+from pm.filesystem import is_junction, long_root
 from pm.package import InstallError
 from pm.plugin_declarations import (
     manifest_version_error,
@@ -59,6 +59,8 @@ def members_stamp(plugin_dirs, *, portable: bool = False) -> str:
     shared: set[str] = set()
     for identity, entry in sorted(member_sources(plugin_dirs).items()):
         declaration = read_python_declaration(entry)
+        if portable:
+            _check_packaged_sources(declaration)
         inputs = _shared_member_inputs(declaration)
         if inputs is not None:
             shared.add(_shared_member_key(identity, inputs))
@@ -73,12 +75,13 @@ def members_stamp(plugin_dirs, *, portable: bool = False) -> str:
             walk_root = long_root(entry)
             for directory, dirs, files in os.walk(walk_root):
                 dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs)))
+                files = sorted(set(files) - set(_member_ignored(directory, files)))
                 if portable:
-                    for name in dirs + list(set(files) - set(_member_ignored(directory, files))):
+                    for name in [*dirs, *files]:
                         path = Path(directory) / name
-                        if path.is_symlink() and not path.resolve().is_relative_to(Path(walk_root).resolve()):
-                            raise ValueError(f"packaged member {identity.name} has a symlink outside its source tree")
-                for name in sorted(set(files) - set(_member_ignored(directory, files))):
+                        if path.is_symlink() or is_junction(path):
+                            raise ValueError(f"packaged member {identity.name} contains a symlink or junction")
+                for name in files:
                     path = Path(directory) / name
                     h.update(path.relative_to(walk_root).as_posix().encode())
                     h.update(b"\0")
@@ -89,6 +92,27 @@ def members_stamp(plugin_dirs, *, portable: bool = False) -> str:
         h.update(key.encode("utf-8"))
         h.update(b"\0")
     return h.hexdigest()
+
+
+def _check_packaged_sources(declaration) -> None:
+    """Portable member identities cover registry dependencies and the member's own tree."""
+    from packaging.requirements import Requirement
+    import tomllib
+
+    requirements = list(declaration.requirements)
+    if declaration.pyproject:
+        document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+        uv = document.get("tool", {}).get("uv", {})
+        if uv.get("sources"):
+            raise ValueError("packaged members may not override dependency sources")
+        requirements.extend(document.get("build-system", {}).get("requires", []))
+        requirements.extend(uv.get("dev-dependencies", []))
+        for group in document.get("project", {}).get("optional-dependencies", {}).values():
+            requirements.extend(group)
+        for group in document.get("dependency-groups", {}).values():
+            requirements.extend(item for item in group if isinstance(item, str))
+    if any(Requirement(spec).url for spec in requirements):
+        raise ValueError("packaged members require registry dependencies")
 
 
 def packaged_member_stamps(plugin_dirs) -> set[str]:

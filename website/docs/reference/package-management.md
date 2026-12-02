@@ -639,7 +639,8 @@ python -m pm.build_env --source /opt/hermes --record-packaged-generation /build/
 ```
 
 PM checks that those source trees match the generation it resolved before publishing its selection
-to the payload store. When runtime installs are disabled, a workspace can enable any subset of the
+to the payload store. Buildable members must contain regular source files and directories without
+symlinks. Dependency declarations must use the registry without source overrides. When runtime installs are disabled, a workspace can enable any subset of the
 same members. A member moved to another profile retains its identity. A changed build input, an
 unrecorded member, or a changed core lock reports drift. Later writable generations use their own
 recorded selection.
