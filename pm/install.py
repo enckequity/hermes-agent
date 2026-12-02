@@ -775,7 +775,7 @@ def _carried(package, recorded: list[str]) -> list[str]:
 def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candidates | None = None,
                     project_root: Path | None = None) -> bool:
     """Probe the requested union without changing recorded dependency state."""
-    from pm.environments import runtime_facts_path
+    from pm.environments import payload_venv, runtime_facts_path, store_root
     from pm.packages import Venv
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
@@ -793,6 +793,19 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
             or any(not isinstance(extra, str) for extra in fact["extras"])):
         raise ValueError("invalid recorded dependency state")
     enabled = sorted(set(_carried(package, fact["extras"])) | set(extras or []))
+    if ("packaged_selection" in fact and plugins is None and not extras and sealed() and not lazy_installs_allowed()
+            and not runtime_facts_path(root).is_file() and payload_venv(root) is not None
+            and paths.store_root() == store_root(root, honor_runtime_override=False)):
+        from pm.workspace import build_member_dirs, packaged_member_stamps
+
+        packaged = fact["packaged_selection"]
+        shipped = packaged.get("members") if isinstance(packaged, dict) else None
+        if not isinstance(shipped, list) or not all(isinstance(value, str) for value in shipped):
+            raise ValueError("invalid packaged plugin member selection")
+        if not packaged_member_stamps(build_member_dirs(enabled)).issubset(shipped):
+            return False
+        return _runtime_state_matches({**fact, "stamp": packaged.get("core_stamp")},
+                                      package.expected_stamp(enabled, plugin_dirs=[]), project_root=root)
     stamp = package.expected_stamp(enabled, **_member_inputs(plugins))
     return _runtime_state_matches(fact, stamp, project_root=root)
 

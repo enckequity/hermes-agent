@@ -26,6 +26,42 @@ def _record_selection(source: Path, extras: list[str]) -> None:
     Facts(facts_path()).record_state("venv", stamp, selected)
 
 
+def record_packaged_generation(source: Path, members: list[Path]) -> None:
+    """Publish the selection of a verified PM generation used as a sealed payload's own venv."""
+    from pm import paths
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    from pm.environments import payload_venv, runtime_facts_path, store_root
+    from pm.lock import Facts
+    from pm.packages import Venv
+    from pm.workspace import _member_ignored, packaged_member_stamps
+
+    source = source.resolve()
+    if source != paths.repo_root().resolve():
+        raise ValueError("package the executing checkout's dependency generation")
+    if paths.store_root() != store_root(source, honor_runtime_override=False):
+        raise ValueError("the build must publish to the sealed payload store")
+    fact = Facts(runtime_facts_path(source), strict=True).get("venv") or {}
+    environment = payload_venv(source)
+    if (environment is None or not fact.get("environment") or Path(fact["environment"]).resolve() != environment
+            or not (environment / "pyvenv.cfg").is_file() or not fact.get("resolved_lock")
+            or not Path(fact["resolved_lock"]).is_file()):
+        raise ValueError("the payload must ship the environment of the recorded PM generation")
+    extras = fact["extras"]
+    package = Venv(source)
+    # Compare and export the very same member bytes, even if a build input changes meanwhile.
+    with TemporaryDirectory() as temp:
+        staged = {}
+        for index, member in enumerate(members):
+            staged[member] = shutil.copytree(member, Path(temp) / str(index), symlinks=True, ignore=_member_ignored)
+        packaged = {"members": sorted(packaged_member_stamps(staged)),
+                    "core_stamp": package.expected_stamp(extras, plugin_dirs=[])}
+        if package.expected_stamp(extras, plugin_dirs=staged) != fact["stamp"]:
+            raise ValueError("the packaged plugin members do not match the generation PM built")
+    Facts(paths.facts_path(), strict=True).record_state("venv", fact["stamp"], extras, packaged_selection=packaged)
+
+
 def _check_record_selection(parser: argparse.ArgumentParser, args: argparse.Namespace, *,
                             build: bool, requirements: list[str]) -> None:
     """Only a project build from an explicit --extra list has a selection to record."""
@@ -39,6 +75,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--record-packaged-generation", nargs="+", type=Path, metavar="MEMBER",
+                        help="publish the recorded generation shipped as this sealed payload's venv and its built members")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", type=Path)
     parser.add_argument("--cache", type=Path)
@@ -70,6 +108,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lock", type=Path,
                         help="uv.lock the requirements were exported from; its overrides apply")
     args = parser.parse_args(argv)
+    if args.record_packaged_generation:
+        if args.source is None or any(value != parser.get_default(key) for key, value in vars(args).items()
+                                      if key not in {"source", "record_packaged_generation"}):
+            parser.error("--record-packaged-generation takes only --source and the built plugin directories")
+        try:
+            record_packaged_generation(args.source, args.record_packaged_generation)
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
+        return 0
     requirements = list(args.requirement)
     if args.requirements is not None:
         requirements.extend(line.strip() for line in args.requirements.read_text(encoding="utf-8-sig").splitlines()

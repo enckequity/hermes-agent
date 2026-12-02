@@ -294,6 +294,7 @@ class Facts:
     def record_state(
         self, name: str, stamp: str, extras: list[str], *,
         environment: Path | None = None, resolved_lock: Path | None = None,
+        packaged_selection: dict | None = None,
     ) -> None:
         """Commit a verified state package and its selected environment atomically."""
         fact = {"stamp": stamp, "extras": extras}
@@ -301,6 +302,8 @@ class Facts:
             fact["environment"] = str(environment.resolve())
         if resolved_lock is not None:
             fact["resolved_lock"] = str(resolved_lock.resolve())
+        if packaged_selection is not None:
+            fact["packaged_selection"] = packaged_selection
         self._merge_and_write(name, fact)
 
     def retain(self, names: set[str]) -> None:
