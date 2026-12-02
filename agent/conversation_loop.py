@@ -1542,6 +1542,7 @@ class _LoopState:
     max_retries: Any = None
     _retry: Any = None
     finish_reason: str = "stop"
+    fallback_entry: dict[str, Any] | None = None
     response: Any = None  # None when every retry failed
     api_kwargs: Any = None  # None until built; read by the except handlers
     api_request_id: Any = None

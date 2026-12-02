@@ -28,6 +28,7 @@ ROUTE_VERDICT_FIELDS = (
 def reset_route_verdicts(agent: Any) -> None:
     """Clear every per-route rejection verdict on ``agent`` (called whenever the route changes)."""
     agent._route_visit = route_visit(agent) + 1  # re-arms the one-shot repairs (TurnRetryState)
+    agent._provider_fallback_trigger = None
     for name in ROUTE_REJECTION_FIELDS:
         setattr(agent, name, False)
     if hasattr(agent, "_disable_streaming"):  # back to the configured ``model.streaming`` seed (agent_init)

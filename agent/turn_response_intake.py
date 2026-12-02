@@ -66,7 +66,7 @@ def _coerce_content_text(raw: Any) -> str:
 def _fire_post_api_request_hook(
     agent: Any, response: Any, assistant_message: Any, finish_reason: Any, *, api_messages: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
-    effective_task_id: Any, turn_id: Any,
+    effective_task_id: Any, turn_id: Any, fallback_entry: dict[str, Any] | None = None,
 ) -> None:
     from agent.conversation_loop import _moa_reference_metrics_for_hook
 
@@ -108,6 +108,10 @@ def _fire_post_api_request_hook(
                 assistant_content_chars=len(assistant_message.content or ""),
                 assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
                 moa_references=_moa_reference_metrics_for_hook(agent),
+                fallback_entry=fallback_entry if (
+                    finish_reason == "stop" and (assistant_message.content or "").strip()
+                    or finish_reason == "tool_calls" and getattr(assistant_message, "tool_calls", None)
+                ) else None,
             )
     except Exception:
         pass
@@ -170,7 +174,7 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
 def normalize_model_response(
     agent: Any, *, response: Any, messages: Any, api_messages: Any, conversation_history: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
-    effective_task_id: Any, turn_id: Any, active_system_prompt: Any = None,
+    effective_task_id: Any, turn_id: Any, active_system_prompt: Any = None, fallback_entry: dict[str, Any] | None = None,
 ) -> ResponseIntakeVerdict:
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
@@ -196,7 +200,7 @@ def normalize_model_response(
     _fire_post_api_request_hook(
         agent, response, assistant_message, finish_reason, api_messages=api_messages,
         api_call_count=api_call_count, api_duration=api_duration, api_start_time=api_start_time,
-        api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
+        api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id, fallback_entry=fallback_entry,
     )
     from hermes_cli.observability.shared_metrics_harness import record_reply_content
     record_reply_content(agent, response, assistant_message)

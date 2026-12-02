@@ -131,6 +131,43 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     return old_model, old_provider
 
 
+def confirmed_fallback_entry(agent: Any, request: dict[str, Any]) -> dict[str, Any] | None:
+    """Identify a direct chat request using the configured credential of an activated fallback.
+
+    The index addresses the effective fallback chain. Neither the entry nor its credential or
+    selector can leave the runtime. An unverifiable route simply has no attribution.
+    """
+    from agent.route_verdicts import route_endpoint
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    trigger = getattr(agent, "_provider_fallback_trigger", None)
+    if not isinstance(trigger, str) or not trigger or not isinstance(request, dict):
+        return None
+    if not (agent._provider_fallback_active and agent._fallback_activated and agent.api_mode == "chat_completions"
+            and agent._provider_fallback_route == (agent.model, agent.provider) and request.get("model") == agent.model):
+        return None
+    index = agent._fallback_index - 1
+    if not 0 <= index < len(agent._fallback_chain) or agent._fallback_chain[index] is not agent._explicit_route_entry:
+        return None
+    # The request-scoped OpenAI SDK client is built from these arguments. Custom auth headers,
+    # dynamic credentials and an endpoint override preclude a definite binding.
+    client = agent._client_kwargs
+    key = agent._explicit_route_api_key
+    if not (isinstance(client, dict) and isinstance(key, str) and key and key == agent.api_key == client.get("api_key")
+            and route_endpoint(agent) == normalize_route_base_url(str(client.get("base_url") or ""))):
+        return None
+    if client.get("http_client") is not None or request.get("extra_query"):
+        return None
+    extra_body = request.get("extra_body") or {}
+    if not isinstance(extra_body, dict) or extra_body.get("model", agent.model) != agent.model:
+        return None
+    for headers in (client.get("default_headers"), request.get("extra_headers")):
+        if headers and (not isinstance(headers, dict)
+                        or any(str(k).casefold() in {"authorization", "api-key", "x-api-key"} for k in headers)):
+            return None
+    return {"chain_index": index, "trigger_request_id": trigger}
+
+
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     """Put ``agent`` on the runtime recorded in ``rt`` (a ``_primary_runtime``-shaped snapshot):
     identity, client, caching flags, compressor, reasoning and prompt identity. Credential pool
