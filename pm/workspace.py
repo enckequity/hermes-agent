@@ -73,6 +73,11 @@ def members_stamp(plugin_dirs, *, portable: bool = False) -> str:
             walk_root = long_root(entry)
             for directory, dirs, files in os.walk(walk_root):
                 dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs)))
+                if portable:
+                    for name in dirs + list(set(files) - set(_member_ignored(directory, files))):
+                        path = Path(directory) / name
+                        if path.is_symlink() and not path.resolve().is_relative_to(Path(walk_root).resolve()):
+                            raise ValueError(f"packaged member {identity.name} has a symlink outside its source tree")
                 for name in sorted(set(files) - set(_member_ignored(directory, files))):
                     path = Path(directory) / name
                     h.update(path.relative_to(walk_root).as_posix().encode())

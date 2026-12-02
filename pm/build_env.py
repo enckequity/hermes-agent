@@ -32,7 +32,7 @@ def record_packaged_generation(source: Path, members: list[Path]) -> None:
     import shutil
     from tempfile import TemporaryDirectory
 
-    from pm.environments import payload_venv, runtime_facts_path, store_root
+    from pm.environments import payload_root, payload_venv, runtime_facts_path, store_root
     from pm.lock import Facts
     from pm.packages import Venv
     from pm.workspace import _member_ignored, packaged_member_stamps
@@ -55,7 +55,8 @@ def record_packaged_generation(source: Path, members: list[Path]) -> None:
         staged = {}
         for index, member in enumerate(members):
             staged[member] = shutil.copytree(member, Path(temp) / str(index), symlinks=True, ignore=_member_ignored)
-        packaged = {"members": sorted(packaged_member_stamps(staged)),
+        packaged = {"venv": environment.relative_to(payload_root(source)).as_posix(),
+                    "members": sorted(packaged_member_stamps(staged)),
                     "core_stamp": package.expected_stamp(extras, plugin_dirs=[])}
         if package.expected_stamp(extras, plugin_dirs=staged) != fact["stamp"]:
             raise ValueError("the packaged plugin members do not match the generation PM built")
