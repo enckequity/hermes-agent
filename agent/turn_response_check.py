@@ -282,6 +282,17 @@ def retry_invalid_response(
     # pool-recoverable reasons FIRST (a healthy sibling account beats burning cross-provider
     # fallback); content-policy and other failures keep the fallback/retry path (#24159).
     _soft, _soft_ctx = classify_codex_soft_failure(agent, response)
+    if (_soft is not None and _soft.reason == FailoverReason.billing and _soft.error_context.get("usage_window")
+            and not any((_soft.retryable, _soft.should_rotate_credential, _soft.should_fallback))):
+        # A terminal usage-window verdict has the same result whether the SDK raises or returns status=failed.
+        from agent.conversation_loop import _billing_failure_result, _usage_window_refusal
+
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", _billing_failure_result(
+            classified=_soft, summary=_soft.message, messages=messages, api_call_count=api_call_count,
+            provider=agent.provider, base_url=agent.base_url, model=agent.model,
+            usage_window=_usage_window_refusal(agent, _soft, api_messages),
+        ))
     if _soft is not None and (_soft.reason in (FailoverReason.rate_limit, FailoverReason.billing) or _soft.is_auth):
         _recovered, _retry.has_retried_429 = agent._recover_with_credential_pool(
             status_code=None, has_retried_429=_retry.has_retried_429, classified_reason=_soft.reason,

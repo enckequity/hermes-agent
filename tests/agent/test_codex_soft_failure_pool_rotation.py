@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 from agent.agent_runtime_helpers import recover_with_credential_pool
 from agent.credential_pool import STATUS_EXHAUSTED, CredentialPool, PooledCredential
+from agent.error_classifier import FailoverReason
 from agent.turn_response_check import retry_invalid_response
 from agent.turn_retry_state import TurnRetryState
 
@@ -102,3 +103,26 @@ def test_content_policy_soft_failure_leaves_pool_alone():
     assert agent.swapped_to == [] and agent.api_key == "tok-0-1234567890"
     assert all(e.last_status is None for e in pool.entries())
     agent._try_activate_fallback.assert_called()
+
+
+def test_explicit_usage_window_refusal_stops_before_pool_and_fallback(monkeypatch):
+    from hermes_cli import plugins
+
+    pool = CredentialPool("openai-codex", [_entry(0), _entry(1)])
+    agent = _Agent(pool)
+    agent._credits_state = None
+    agent._persist_session = MagicMock()
+    message = "Usage limit reached. Try again after the reset."
+    monkeypatch.setattr(plugins, "get_plugin_error_classification", lambda **_: {
+        "reason": FailoverReason.billing, "retryable": False, "should_fallback": False,
+        "message": message, "error_context": {"usage_window": True, "display_message": message},
+    })
+
+    verdict = _run(agent, _soft_failure("usage_limit_reached", "Usage limit reached"))
+
+    assert verdict.action == "return"
+    assert verdict.result["final_response"] == message
+    assert verdict.result["failure_retryable"] is False
+    agent._persist_session.assert_called_once()
+    assert agent.swapped_to == [] and all(entry.last_status is None for entry in pool.entries())
+    agent._try_activate_fallback.assert_not_called()
