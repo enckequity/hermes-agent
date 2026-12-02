@@ -72,3 +72,14 @@ def test_quoted_secret_with_escaped_or_missing_delimiter(text):
     assert "private" not in result and "tail" not in result
     if "tomorrow" in text:
         assert "tomorrow" in result
+
+
+@pytest.mark.parametrize("newline", ["\r\n", "\r", "\n"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_truncated_quoted_value_stops_at_line_boundary(newline, quote):
+    before, after = "first: ", "next line stays readable"
+    excerpt = before + "token: " + quote + "private tail\\" + newline + after
+    result = redact_transcript_excerpt(excerpt)
+    assert "private" not in result and "tail" not in result
+    assert result.startswith(before)
+    assert result.endswith(newline + after)
