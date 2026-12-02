@@ -762,7 +762,7 @@ def _carried(package, recorded: list[str]) -> list[str]:
 def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candidates | None = None,
                     project_root: Path | None = None) -> bool:
     """Probe the requested union without changing recorded dependency state."""
-    from pm.environments import payload_venv, runtime_facts_path, store_root
+    from pm.environments import payload_root, payload_venv, runtime_facts_path, store_root
     from pm.packages import Venv
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
@@ -789,9 +789,12 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
         shipped = packaged.get("members") if isinstance(packaged, dict) else None
         if not isinstance(shipped, list) or not all(isinstance(value, str) for value in shipped):
             raise ValueError("invalid packaged plugin member selection")
+        environment = payload_venv(root)
+        if packaged.get("venv") != environment.relative_to(payload_root(root)).as_posix():
+            return False
         if not packaged_member_stamps(build_member_dirs(enabled)).issubset(shipped):
             return False
-        return _runtime_state_matches({**fact, "stamp": packaged.get("core_stamp")},
+        return _runtime_state_matches({**fact, "stamp": packaged.get("core_stamp"), "environment": str(environment)},
                                       package.expected_stamp(enabled, plugin_dirs=[]), project_root=root)
     stamp = package.expected_stamp(enabled, **_member_inputs(plugins))
     return _runtime_state_matches(fact, stamp, project_root=root)

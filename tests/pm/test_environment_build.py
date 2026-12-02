@@ -898,6 +898,11 @@ def test_packaged_generation_accepts_only_members_in_the_built_union(locked_proj
     assert not pm.venv_is_current()
     module.write_text(old, encoding="utf-8")
     assert pm.venv_is_current()
+    if os.name != "nt":  # Creating a symlink on Windows requires a separate privilege.
+        (mounted / "external").symlink_to(tmp_path)
+        with pytest.raises(ValueError, match="symlink outside"):
+            pm.venv_is_current()
+        (mounted / "external").unlink()
     plugin_project = live / "pyproject.toml"
     original = plugin_project.read_text(encoding="utf-8")
     plugin_project.write_text(original.replace("member-dep==1.0", "member-dep==1.1"), encoding="utf-8")
