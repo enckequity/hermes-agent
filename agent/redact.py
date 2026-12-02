@@ -927,6 +927,22 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
     return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
 
 
+def approval_pattern_metadata(data: dict) -> dict:
+    """Return complete, display-safe rule identifiers for one approval prompt.
+
+    An altered or partial rule set is not an identity. Check it before worker IPC and again in
+    the gateway: each process can have different profile-specific values registered for redaction.
+    """
+    key = data.get("pattern_key", "")
+    raw = data.get("pattern_keys", [])
+    if not isinstance(key, str) or not isinstance(raw, (list, tuple)) or not all(isinstance(k, str) for k in raw):
+        return {}
+    keys = [k for k in raw if k] or ([key] if key else [])
+    if not keys or any(redact_approval_display(k, force=True) != k for k in [key, *keys]):
+        return {}
+    return {"pattern_key": key or keys[0], "pattern_keys": keys}
+
+
 def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
     if not token:

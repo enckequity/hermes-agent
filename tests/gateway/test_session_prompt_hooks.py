@@ -432,3 +432,21 @@ def test_managed_approval_refuses_malformed_key_metadata(owner, metadata):
                       SimpleNamespace(respond=lambda *args: None),
                       {"type": "approval", "data": {"request_id": "fixture", **metadata}})
     assert "fixture" not in owner.live.controls.pending
+
+
+def test_worker_keeps_a_locally_registered_value_out_of_the_frame(monkeypatch):
+    from agent.managed_worker import WorkerControls
+    from agent.redact_vault_values import register_vault_redaction_value
+    from approval import gate
+
+    # Only this worker context knows the opaque fixture value. Do not rely on a downstream scrub.
+    from agent import redact_vault_values
+    monkeypatch.setattr(redact_vault_values, "_VAULT_REDACTION_VALUES", {})
+    opaque = "fixture private note for this worker"
+    register_vault_redaction_value(opaque)
+    sent = []
+    child = SimpleNamespace(channel=SimpleNamespace(send=lambda kind, **kw: sent.append(kw["data"])), route="route")
+    monkeypatch.setattr(gate, "ack_gateway_approval", lambda *args: True)
+    WorkerControls.approval(child, {"request_id": "private-fixture", "command": "fixture",
+                                   "pattern_key": "fixture-rule", "pattern_keys": ["fixture-rule", opaque]})
+    assert sent == [{"request_id": "private-fixture", "command": "fixture"}]

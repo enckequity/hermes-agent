@@ -17,6 +17,7 @@ class PendingControls:
         self.remote_responders = {}
 
     def register(self, session_id, route, generation, data, *, timeout_s=None):
+        from agent.redact import approval_pattern_metadata
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -30,15 +31,7 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
-            # Keep the rule identity on this exact prompt. Dropping the entire set when a key
-            # needs redaction avoids presenting a partial match or an altered routing identity.
-            key = data.get('pattern_key', '')
-            raw = data.get('pattern_keys', [])
-            if isinstance(key, str) and isinstance(raw, (tuple, list)) and all(isinstance(k, str) for k in raw):
-                keys = [k for k in raw if k] or ([key] if key else [])
-                if keys and all(_redact_approval_command(k) == k for k in [key, *keys]):
-                    prompt['pattern_key'] = key or keys[0]
-                    prompt['pattern_keys'] = keys
+            prompt.update(approval_pattern_metadata(data))
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']
