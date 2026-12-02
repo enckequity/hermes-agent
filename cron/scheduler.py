@@ -1853,12 +1853,60 @@ def _open_cron_session_db(job: dict):
     return None
 
 
+class _RunDeadline:
+    """A wall-clock budget for one run (``cron_run_limits`` max_runtime_seconds), on the monotonic clock. The worker is
+    hard-interrupted the moment it expires; the run is over budget when the worker FINISHED at or after it, however late the
+    watchdog observes that."""
+
+    def __init__(self, agent, seconds: float):
+        self.agent, self.seconds = agent, seconds
+        self.expires = time.monotonic() + seconds
+        self.finished: Optional[float] = None
+        self.lock = threading.Lock()
+        self.interrupted = False
+
+    def remaining(self) -> float:
+        with self.lock:
+            return self.expires - (self.finished if self.finished is not None else time.monotonic())
+
+    def interrupt(self) -> None:
+        with self.lock:
+            if self.finished is not None or self.interrupted:
+                return
+            self.interrupted = True
+        from agent.interrupt_compat import request_hard_interrupt
+        request_hard_interrupt(self.agent, "Cron job reached its time limit", tool_reason="cron run time limit")
+
+    def run(self, run_conversation, prompt, task_id=None):
+        remaining = self.remaining()
+        if remaining <= 0:
+            return None
+        timer = threading.Timer(remaining, contextvars.copy_context().run, args=(self.interrupt,))
+        timer.daemon = True
+        timer.start()
+        try:
+            if self.remaining() > 0:
+                return run_conversation(prompt, task_id=task_id)
+        finally:
+            with self.lock:
+                self.finished = time.monotonic()
+            timer.cancel()
+
+    def error(self) -> CronRunLimitReached:
+        self.interrupt()
+        minutes = max(1, round(self.seconds / 60))
+        return CronRunLimitReached(
+            f"It reached its limit of {minutes} minute{'s' if minutes != 1 else ''} of run time before it finished.")
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
-    worker_state: Optional[dict] = None,
+    worker_state: Optional[dict] = None, max_runtime_seconds: Optional[int] = None,
 ) -> dict:
     """Run ``agent.run_conversation`` on a worker thread under the inactivity (not wall-clock)
-    watchdog: default 600s, override HERMES_CRON_TIMEOUT, 0 = unlimited."""
+    watchdog: default 600s, override HERMES_CRON_TIMEOUT, 0 = unlimited. ``max_runtime_seconds`` (a
+    ``cron_run_limits`` answer) adds a wall-clock budget that stops the run with CronRunLimitReached."""
+    _deadline = _RunDeadline(agent, max_runtime_seconds) if max_runtime_seconds else None
     _cron_timeout = _cron_inactivity_seconds()
     _cron_inactivity_limit = _cron_timeout if _cron_timeout > 0 else None
     _POLL_INTERVAL = 5.0
@@ -1901,11 +1949,16 @@ def _run_agent_with_watchdog(
     _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     # Carry scheduler-scoped ContextVar state (e.g. env passthrough) into the worker thread.
     _cron_context = contextvars.copy_context()
-    _cron_future = _cron_pool.submit(
-        _cron_context.run, agent.run_conversation, prompt, task_id=task_id)
+    if _deadline is not None:
+        _cron_future = _cron_pool.submit(
+            _cron_context.run, _deadline.run, agent.run_conversation, prompt, task_id=task_id)
+    else:
+        _cron_future = _cron_pool.submit(
+            _cron_context.run, agent.run_conversation, prompt, task_id=task_id)
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False
+    _over_runtime = False
     # The sample the watchdog crossed the limit on: the error reports it, not a re-read at raise time.
     _trip_sample: dict = {}
     _watch_stop = threading.Event()
@@ -1942,14 +1995,19 @@ def _run_agent_with_watchdog(
             # loop / hung ``get_activity_summary`` on this thread can no longer keep the 600s inactivity
             # limit from firing (#94285).
             _watch_thread.start()
-        if _cron_inactivity_limit is None and not _is_oneshot and cancel_event is None:
+        if _cron_inactivity_limit is None and not _is_oneshot and cancel_event is None and _deadline is None:
             result = _cron_future.result()
         else:
             result = None
             while True:
-                done, _ = concurrent.futures.wait({_cron_future}, timeout=_POLL_INTERVAL)
+                _timeout = _POLL_INTERVAL if _deadline is None else min(_POLL_INTERVAL, max(0.0, _deadline.remaining()))
+                done, _ = concurrent.futures.wait({_cron_future}, timeout=_timeout)
                 if done:
                     _abort_if_fire_claim_lost()
+                if _deadline is not None and _deadline.remaining() <= 0:
+                    _over_runtime = True
+                    break
+                if done:
                     result = _cron_future.result()
                     break
                 if _inactivity_timeout:
@@ -1967,6 +2025,8 @@ def _run_agent_with_watchdog(
     if _inactivity_timeout:
         raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit,
                                  tripped_idle=_trip_sample.get("idle_s"))
+    if _over_runtime:
+        raise _deadline.error()
 
     if not isinstance(result, dict):
         raise RuntimeError(
@@ -2326,6 +2386,49 @@ class _CronAgentSetup:
     fallback_model: Any = None
     credential_pool: Any = None
     fallback_notice: Optional[str] = None
+    # cron_run_limits plugin answers (see _plugin_run_limits): a turn limit that only lowers max_iterations, and a wall-clock budget.
+    plugin_max_turns: Optional[int] = None
+    max_runtime_seconds: Optional[int] = None
+
+
+class CronRunLimitReached(RuntimeError):
+    """The run used up a turn or wall-clock budget a ``cron_run_limits`` plugin set for it."""
+
+
+CRON_RUN_LIMIT_KEYS = ("max_turns", "max_runtime_seconds")
+
+
+def _plugin_run_limits(job: dict, job_id: str, job_name: str) -> dict:
+    """The ``cron_run_limits`` answers for this run: {"max_turns": int, "max_runtime_seconds": int}, each key the lowest
+    positive whole number any plugin returned. Callbacks get a copy of the job, so they cannot change the stored record;
+    anything else they return is ignored, and an unreadable plugin layer sets no limit (the configured ones still apply)."""
+    try:
+        import copy
+        from hermes_cli.plugins import invoke_hook
+        answers = invoke_hook("cron_run_limits", job_id=job_id, job_name=job_name, job=copy.deepcopy(job))
+    except Exception:
+        logger.warning("Job '%s': cron_run_limits hook unavailable; no plugin limits for this run", job_name, exc_info=True)
+        return {}
+    limits: dict = {}
+    for answer in answers or ():
+        if not isinstance(answer, dict):
+            continue
+        for key in CRON_RUN_LIMIT_KEYS:
+            value = answer.get(key)
+            if type(value) is int and value > 0:
+                limits[key] = min(limits.get(key, value), value)
+    return limits
+
+
+def _plugin_turn_limit_reached(setup: "_CronAgentSetup", result) -> Optional[CronRunLimitReached]:
+    """A run that a plugin's turn limit (or the lower configured one) stopped before it finished."""
+    reason = result.get("turn_exit_reason") if isinstance(result, dict) else None
+    if (setup.plugin_max_turns is None or not isinstance(reason, str) or not reason.startswith("max_iterations_reached(")
+            or result.get("interrupted") is True or result.get("failed") is True):
+        return None
+    limit = re.search(r"/(\d+)\)", reason)
+    return CronRunLimitReached(
+        f"It reached its limit of {limit.group(1) if limit else setup.plugin_max_turns} turns before it finished.")
 
 
 def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _CronAgentSetup:
@@ -2341,6 +2444,11 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     if _mt is None:
         _mt = _cfg.get("max_turns")
     setup.max_iterations = _resolve_turn_limit(_mt)
+    _limits = _plugin_run_limits(job, job_id, job_name)
+    setup.plugin_max_turns = _limits.get("max_turns")
+    setup.max_runtime_seconds = _limits.get("max_runtime_seconds")
+    if setup.plugin_max_turns is not None:  # a plugin limit only ever lowers the configured one
+        setup.max_iterations = min(setup.max_iterations, setup.plugin_max_turns)
 
     # Runtime backstop (CWE-200/522): fail closed BEFORE resolution on a provider/base_url pair
     # that would ship a stored credential off-host; hand-written jobs bypass create-time checks.
@@ -2499,7 +2607,10 @@ def run_job(
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
-            worker_state=_worker_state)
+            worker_state=_worker_state, max_runtime_seconds=setup.max_runtime_seconds)
+        _limit = _plugin_turn_limit_reached(setup, result)
+        if _limit is not None:
+            raise _limit
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
