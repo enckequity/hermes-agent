@@ -1230,6 +1230,27 @@ def my_callback(run_dir: str, run_json_path: str, report_md_path: str, dry_run: 
 
 **Return value:** Ignored. A callback that raises is logged and skipped; the curator pass is unaffected.
 
+### `cron_delivery_outcome`
+
+Asked for the outcome of a cron run's send that the delivery queue does not own (it has no queue row): a lane your plugin settles asynchronously, such as a send another process admits and confirms later. Until an answer comes, the run's ledger outcome stays `queued` and its job says `delivery_queued`.
+
+**Callback signature:**
+
+```python
+def my_callback(job_id: str, execution_id: str, job: dict, pending: dict, **kwargs):
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `job_id` | `str` | The cron job. |
+| `execution_id` | `str` | The run being settled. Answer only for sends this run made (Bot Chat receipts carry it as `execution_id`). |
+| `job` | `dict` | A copy of the job record. |
+| `pending` | `dict` | A copy of the run's `last_delivery_queued`, keyed by target. |
+
+**Fires:** in the profile that owns the job: at the run's bookkeeping, when a drain settles the run, and on every cron tick for each job whose last run is still pending. Not fired when no plugin registers it, or for a send the queue has a row for.
+
+**Return value:** `None` while the outcome is unknown, or `{"outcome": "delivered" | "failed" | "suppressed", "error": str}` (`error` for `failed`). The first valid answer wins. The engine writes it, fenced on `execution_id`: a later run is never rewritten, a failure another target already booked is kept, and the job stops reporting the send as in progress. Callbacks are bounded by `plugins.hook_callback_timeout`; one that raises or times out counts as no answer.
+
 ### `agent_loop_stopped`
 
 Fires when the gateway **interrupts a running agent turn** — the user ran `/stop` while the loop was working, or the running-agent fast-path inside `/new` cleared the in-flight run before swapping the session. Unlike `on_session_finalize`, this fires earlier, while a turn is mid-flight, so plugins can drop per-turn external resources the agent loop will never consume (e.g. an outbound RPC that was waiting for a tool result).

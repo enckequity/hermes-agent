@@ -216,6 +216,11 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # cron_delivery_outcome: a cron run's send has no delivery-queue row (a lane a plugin settles
+    # asynchronously). Kwargs: job_id, execution_id, job, pending (copies). Return None while unknown or
+    # {"outcome": "delivered"|"failed"|"suppressed", "error": str}; first valid answer wins. Asked at the
+    # run's bookkeeping, by the drain's settle and each cron tick (cron/delivery_outcome.py).
+    "cron_delivery_outcome",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as

@@ -1970,6 +1970,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_command` | `hermes_cli/plugins.py` `fire_pre_command_hook`, called from `cli.py` `HermesCLI.process_command`, `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_command_hooks` and `gateway/session_commands.py` |
 | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |
 | `post_curator_run` | `agent/curator.py` `_notify_post_curator_run` |
+| `cron_delivery_outcome` | `cron/delivery_outcome.py` `_hook_terminal`, called from `_terminal` (bookkeeping `settled_outcome`, `settle_queued_delivery`) and each tick's `settle_pending_deliveries` (`cron/scheduler_tick.py` `_pre_dispatch_housekeeping`) |
 
 ### `pre_llm_call` context injection
 

@@ -94,6 +94,12 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
         drain_legacy_pending()
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
+    # Sends a plugin settled after their run's bookkeeping (no queue row): never stops due jobs below.
+    try:
+        from cron.delivery_outcome import settle_pending_deliveries
+        settle_pending_deliveries()
+    except Exception as _settle_exc:
+        _sched.logger.warning("Plugin delivery settle failed: %s", _settle_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
 
 

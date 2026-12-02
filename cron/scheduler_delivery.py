@@ -838,7 +838,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             # against the job and never handed to the owner (the target profile hides
             # warning notifications).
             job.setdefault("_bot_chat_delivery_receipts", {})[target] = {
-                "status": "suppressed", "delivery_id": key}
+                "status": "suppressed", "delivery_id": key, "execution_id": job.get("execution_id")}
             job["_notification_all_targets_suppressed"] = True
             return None
         if receipt is None:
@@ -847,7 +847,8 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             except ValueError:  # the target's gateway is down or starting: not a disposition
                 from cron.bot_chat_legacy import defer
                 defer(key, job, content, home, for_failure=for_failure)
-                job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "queued", "delivery_id": key}
+                job.setdefault("_bot_chat_delivery_receipts", {})[target] = {
+                    "status": "queued", "delivery_id": key, "execution_id": job.get("execution_id")}
                 return f"{target} queued (receipt {key}): target profile not running; admitted once it is"
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
@@ -859,7 +860,8 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             raise ValueError("delivery id already belongs to a different payload")
         status = receipt["status"]
         receipts = job.setdefault("_bot_chat_delivery_receipts", {})
-        receipts[target] = {"status": status, "delivery_id": key}
+        # The run that made the receipt, so a later run's receipt never settles this run.
+        receipts[target] = {"status": status, "delivery_id": key, "execution_id": job.get("execution_id")}
         logger.info("Job '%s': Bot Chat %s receipt=%s status=%s",
                     job_id, profile_label, key, status)
         if status == "settled":
