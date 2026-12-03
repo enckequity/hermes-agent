@@ -198,6 +198,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         return ok
 
     async def _connect_adapter_bounded(self, adapter, platform, *, is_reconnect: bool, initial: bool) -> bool:
+        if platform is Platform.RELAY:
+            from gateway.relay.adapter import RelayAdapter
+            if isinstance(adapter, RelayAdapter):
+                adapter.defer_native_admission_until_published()
         timeout = self._platform_connect_timeout_secs(platform, initial=initial)
         if timeout <= 0:
             return await adapter.connect(is_reconnect=is_reconnect)
@@ -923,6 +927,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     def _publish_primary_adapter(self, platform, adapter) -> None:
         """Register a connected primary adapter and wire voice mode/input (transcription without /voice join)."""
         self.adapters[platform] = adapter
+        if platform is Platform.RELAY:
+            from gateway.relay.adapter import RelayAdapter
+            if isinstance(adapter, RelayAdapter):
+                adapter._finish_native_admission_publication(True)
         if platform == Platform.API_SERVER:
             from gateway.session_api_turn import recover_api_turns
             recover_api_turns(adapter)

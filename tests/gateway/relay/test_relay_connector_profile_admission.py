@@ -37,7 +37,7 @@ SOURCE = {'platform': 'telegram', 'chat_type': 'dm'}
 
 
 @asynccontextmanager
-async def _relay(runner, platforms=('telegram',), port=0):
+async def _relay(runner, platforms=('telegram',), port=0, *, lifecycle=None):
     """A real WebSocketRelayTransport + RelayAdapter wired as ``runner``'s primary relay, against a
     fake connector that acks every outbound. Yields ``(send, outgoing, adapter)``."""
     from gateway.relay.adapter import RelayAdapter
@@ -45,11 +45,27 @@ async def _relay(runner, platforms=('telegram',), port=0):
     from gateway.relay.ws_transport import WebSocketRelayTransport
 
     outgoing, ready = [], asyncio.Queue()
+    first_admission = asyncio.get_running_loop().create_future() if lifecycle else None
     descriptor = CapabilityDescriptor(1, platforms[0], 'Fixture', 4096, False, True, False, 'plain', 'chars')
+
+    def inbound(message_id, chat_id, profile=None, text=None):
+        source = {**SOURCE, 'chat_id': chat_id, 'user_id': 'u-' + chat_id}
+        if profile is not None:
+            source['profile'] = profile
+        event = {'text': text or f'hello {message_id}', 'message_id': message_id, 'source': source}
+        return json.dumps({'type': 'inbound', 'event': event, 'bufferId': 'buf-' + message_id}) + '\n'
 
     async def connector(ws):
         await ws.recv()  # hello
         await ws.send(json.dumps({'type': 'descriptor', 'descriptor': json.loads(descriptor.to_json())}) + '\n')
+        if lifecycle:
+            from gateway.relay.auth import sign
+            encoded = ws.request.headers['Authorization'].removeprefix('Bearer ')
+            raw = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)).decode()
+            signed, signature = raw.rsplit(':', 1)
+            assert signed.split(':', 1)[0] == 'fixture-gateway'
+            assert signature == sign(signed, 'fixture-secret')
+            await ws.send(inbound('on-hello', 'chat-on-hello', profile='work'))
         await ready.put(ws)
         async for line in ws:
             frame = json.loads(line)
@@ -66,21 +82,49 @@ async def _relay(runner, platforms=('telegram',), port=0):
             gateway_id='fixture-gateway', upgrade_secret='fixture-secret', reconnect=False)
         adapter = RelayAdapter(PlatformConfig(enabled=True), descriptor, transport)
         adapter.gateway_runner = runner
-        runner.adapters[Platform.RELAY] = adapter
         runner._wire_adapter_handlers(adapter)
         try:
-            assert await adapter.connect()
+            if lifecycle:
+                receive = adapter._on_inbound
+
+                async def observe_first(event):
+                    task = await receive(event)
+                    if event.message_id == 'on-hello' and not first_admission.done():
+                        first_admission.set_result(task)
+                    return task
+
+                adapter._on_inbound = observe_first
+                if lifecycle != 'reconnect':
+                    outcomes = await runner._start_connect_pending([(Platform.RELAY, adapter.config, adapter)])
+                else:
+                    assert await runner._connect_adapter_with_timeout(adapter, Platform.RELAY, is_reconnect=True)
+                first = await asyncio.wait_for(first_admission, 5)
+                # Admission was scheduled before the observer woke. It must still be waiting for
+                # the gateway to publish its ownership, with no terminal ACK from that admission.
+                assert not first.done(), 'the buffered frame settled before primary Relay publication'
+                assert 'buf-on-hello' not in _acked(outgoing)
+                assert Platform.RELAY not in runner.adapters
+                if lifecycle == 'abandoned':
+                    await adapter.disconnect()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(first, 5)
+                    assert 'buf-on-hello' not in _acked(outgoing)
+                elif lifecycle == 'startup':
+                    assert await runner._start_aggregate_connect_results(outcomes, [], []) == 1
+                else:
+                    runner._failed_platforms[Platform.RELAY] = {}
+                    await runner._install_reconnected_adapter(Platform.RELAY, adapter)
+            else:
+                runner.adapters[Platform.RELAY] = adapter
+                assert await adapter.connect()
             ws = await asyncio.wait_for(ready.get(), 5)
 
             async def send(message_id, chat_id, profile=None, text=None):
-                source = {**SOURCE, 'chat_id': chat_id, 'user_id': 'u-' + chat_id}
-                if profile is not None:
-                    source['profile'] = profile
-                event = {'text': text or f'hello {message_id}', 'message_id': message_id, 'source': source}
-                await ws.send(json.dumps({'type': 'inbound', 'event': event, 'bufferId': 'buf-' + message_id}) + '\n')
+                await ws.send(inbound(message_id, chat_id, profile, text))
 
             yield send, outgoing, adapter
         finally:
+            await adapter.cancel_background_tasks()
             await adapter.disconnect()
 
 
@@ -113,6 +157,48 @@ def _requests(authority):
     for sid in list(authority.sessions):
         rows += authority.persistence.admissions.list(session_id=sid, pending_only=False)
     return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lifecycle', ['startup', 'reconnect', 'abandoned'])
+async def test_inbound_on_hello_waits_for_primary_relay_publication(tmp_path, monkeypatch, caplog, lifecycle):
+    from gateway.run_runtime import initialize_gateway_runtime
+    from gateway.runtime_ownership import process_ownership
+
+    root, homes = _reserve_homes(tmp_path, monkeypatch, names=('work',))
+    work = homes[1][1]
+    process_ownership.reserve([home for _, home in homes])
+    config = GatewayConfig(sessions_dir=tmp_path / 'sessions', multiplex_profiles=True)
+    config._runtime_profile_homes = tuple(homes)
+    runner = GatewayRunner(config)
+    turns = _stub_turns(runner, monkeypatch)
+    try:
+        await initialize_gateway_runtime(runner)
+        async with _relay(runner, lifecycle=lifecycle) as (send, outgoing, _adapter):
+            if lifecycle == 'abandoned':
+                assert turns == []
+                assert _requests(runner.session_authorities.for_home(work)) == []
+                assert _requests(runner.session_authorities.for_home(root)) == []
+                return
+            await async_wait_until(lambda: 'buf-on-hello' in _acked(outgoing)
+                                   and _replies(outgoing, 'chat-on-hello'), timeout=15,
+                                   what='early frame admitted and answered after publication')
+            await send('on-hello', 'chat-on-hello', profile='work')
+            await send('unserved', 'chat-unserved', profile='unserved')
+            await async_wait_until(lambda: 'buf-unserved' in _acked(outgoing) and sum(
+                1 for frame in outgoing if frame.get('type') == 'inbound_ack'
+                and frame['bufferId'] == 'buf-on-hello') == 2, timeout=15,
+                what='duplicate and permanently refused frames acknowledged')
+            assert tuple(turns) == (('hello on-hello', work.resolve(), 'agent:work:telegram:dm:chat-on-hello'),)
+            assert [row.request_id for row in _requests(runner.session_authorities.for_home(work))] == ['on-hello']
+            assert _requests(runner.session_authorities.for_home(root)) == []
+            assert not _replies(outgoing, 'chat-unserved')
+            assert any('acknowledged, not replayed' in record.message for record in caplog.records)
+    finally:
+        for authority in list(runner.session_authorities or []):
+            close_stores_under(authority.persistence.scope.profile_dir)
+        for _, home in homes:
+            process_ownership.release(home)
 
 
 @pytest.mark.asyncio

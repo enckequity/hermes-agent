@@ -7,6 +7,18 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger("gateway.relay.adapter")
 
 
+def inbound_dedupe_key(event) -> str | None:
+    """Stable replay identity: one socket can front platforms whose numeric IDs collide."""
+    source = getattr(event, "source", None)
+    message_id = getattr(event, "message_id", None)
+    chat_id = getattr(source, "chat_id", None)
+    if not message_id or not chat_id:
+        return None
+    raw_platform = getattr(source, "platform", None)
+    platform = getattr(raw_platform, "value", raw_platform) or ""
+    return f"{platform}:{chat_id}:{message_id}"
+
+
 async def admit_relay_delivery(adapter, runner, event):
     """Admit *event*; the transport ACKs the frame once this returns, or once the returned task does.
 
@@ -28,6 +40,9 @@ async def admit_relay_delivery(adapter, runner, event):
 async def _admit_after(previous, adapter, runner, event):
     if previous is not None:
         await asyncio.wait([previous])  # its outcome is its own frame's ACK, not this one's
+    publication = adapter._native_admission_publication
+    if publication is not None and not await asyncio.shield(publication):
+        raise asyncio.CancelledError
     await _admit(adapter, runner, event)
 
 

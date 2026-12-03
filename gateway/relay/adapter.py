@@ -37,6 +37,7 @@ from gateway.relay.egress import (
     is_egress_decline,
     log_decline,
 )
+from gateway.relay.inbound_admission import inbound_dedupe_key
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC
@@ -168,6 +169,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         self._discord_labels_recorded: dict[tuple, tuple] = {}
         # (platform, chat_id) -> the chat's latest off-reader admission task (inbound_admission).
         self._admission_lanes: dict[tuple[str, str], asyncio.Task] = {}
+        self._native_admission_publication: asyncio.Future[bool] | None = None
         # Live cards: draft_key -> draft_id of the OPEN native stream. Armed by
         # send_draft; consumed by send() to convert the turn-final into
         # draft(final=true) instead of a duplicate post. Keyed by _draft_key (chat +
@@ -809,6 +811,15 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             return SendResult(success=False, error=f"abandon seal transport error: {e}")
 
     # ── abstract methods (delegated to the transport) ────────────────────
+    def defer_native_admission_until_published(self) -> None:
+        """The connector can deliver on hello before the runner publishes this adapter."""
+        self._native_admission_publication = asyncio.get_running_loop().create_future()
+
+    def _finish_native_admission_publication(self, published: bool) -> None:
+        publication = self._native_admission_publication
+        if publication is not None and not publication.done():
+            publication.set_result(published)
+
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         # ``is_reconnect`` is part of the BasePlatformAdapter.connect contract (the
         # reconnect watcher passes it; refusing the kwarg would break recovery).
@@ -909,22 +920,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         return None
 
     _SEEN_INBOUND_MAX = 512
-
-    def _inbound_dedupe_key(self, event) -> Optional[str]:
-        """Stable replay identity: (platform, chat, platform message id). The platform
-        joins the key because one relay socket can front several platforms whose
-        numeric ids may collide. None when the event carries no platform message id —
-        those never dedupe (fail-open: dropping a real message beats rerunning one)."""
-        source = getattr(event, "source", None)
-        message_id = getattr(event, "message_id", None)
-        chat_id = getattr(source, "chat_id", None)
-        if not message_id or not chat_id:
-            return None
-        # Enum value when present, plain string otherwise: both spellings of one
-        # platform must produce ONE key.
-        raw_platform = getattr(source, "platform", None)
-        platform = getattr(raw_platform, "value", raw_platform) or ""
-        return f"{platform}:{chat_id}:{message_id}"
+    _inbound_dedupe_key = staticmethod(inbound_dedupe_key)
 
     def _relay_platform_extra(self, platform: str) -> dict[str, Any]:
         """``platforms.relay.extra.<platform>.*`` — relay-namespaced mirror of a native
@@ -1102,6 +1098,9 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         await self.interrupt_session_activity(session_key, chat_id)
 
     async def disconnect(self) -> None:
+        # A discarded candidate never owns its frames. Leave them unacknowledged for
+        # the connector to deliver to the next connection.
+        self._finish_native_admission_publication(False)
         # The runner wraps this call in wait_for(adapter disconnect budget). Monitor
         # teardown and go_idle eat into the transport's drain time, so measure from
         # the top and thread the REMAINDER down — otherwise teardown is cancelled
