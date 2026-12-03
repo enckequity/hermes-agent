@@ -812,7 +812,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
 
     # ── abstract methods (delegated to the transport) ────────────────────
     def defer_native_admission_until_published(self) -> None:
-        """The connector can deliver on hello before the runner publishes this adapter."""
+        """Hold ordinary native admission until the runner publishes the primary adapter."""
         self._native_admission_publication = asyncio.get_running_loop().create_future()
 
     def _finish_native_admission_publication(self, published: bool) -> None:

@@ -200,7 +200,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     async def _connect_adapter_bounded(self, adapter, platform, *, is_reconnect: bool, initial: bool) -> bool:
         if platform is Platform.RELAY:
             from gateway.relay.adapter import RelayAdapter
-            if isinstance(adapter, RelayAdapter):
+            # A named adapter is published in its own profile map, not the primary map.
+            if isinstance(adapter, RelayAdapter) and adapter._owner_profile is None:
                 adapter.defer_native_admission_until_published()
         timeout = self._platform_connect_timeout_secs(platform, initial=initial)
         if timeout <= 0:

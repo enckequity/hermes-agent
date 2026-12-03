@@ -37,9 +37,9 @@ SOURCE = {'platform': 'telegram', 'chat_type': 'dm'}
 
 
 @asynccontextmanager
-async def _relay(runner, platforms=('telegram',), port=0, *, lifecycle=None):
-    """A real WebSocketRelayTransport + RelayAdapter wired as ``runner``'s primary relay, against a
-    fake connector that acks every outbound. Yields ``(send, outgoing, adapter)``."""
+async def _relay(runner, platforms=('telegram',), port=0, *, lifecycle=None, secondary_home=None):
+    """A real WebSocketRelayTransport + RelayAdapter against a fake connector that
+    acks every outbound. Yields ``(send, outgoing, adapter)``."""
     from gateway.relay.adapter import RelayAdapter
     from gateway.relay.descriptor import CapabilityDescriptor
     from gateway.relay.ws_transport import WebSocketRelayTransport
@@ -82,9 +82,17 @@ async def _relay(runner, platforms=('telegram',), port=0, *, lifecycle=None):
             gateway_id='fixture-gateway', upgrade_secret='fixture-secret', reconnect=False)
         adapter = RelayAdapter(PlatformConfig(enabled=True), descriptor, transport)
         adapter.gateway_runner = runner
-        runner._wire_adapter_handlers(adapter)
+        if secondary_home is not None:
+            runner._configure_profile_adapter(adapter, 'work', Platform.RELAY)
+        else:
+            runner._wire_adapter_handlers(adapter)
         try:
-            if lifecycle:
+            if secondary_home is not None:
+                from gateway.run_adapters_recovery import _StagedProfileAdapter
+
+                staged = _StagedProfileAdapter('work', secondary_home, Platform.RELAY, adapter)
+                assert await runner._connect_prepared_profile_adapter(staged, {}) == 1
+            elif lifecycle:
                 receive = adapter._on_inbound
 
                 async def observe_first(event):
@@ -194,6 +202,38 @@ async def test_inbound_on_hello_waits_for_primary_relay_publication(tmp_path, mo
             assert _requests(runner.session_authorities.for_home(root)) == []
             assert not _replies(outgoing, 'chat-unserved')
             assert any('acknowledged, not replayed' in record.message for record in caplog.records)
+    finally:
+        for authority in list(runner.session_authorities or []):
+            close_stores_under(authority.persistence.scope.profile_dir)
+        for _, home in homes:
+            process_ownership.release(home)
+
+
+@pytest.mark.asyncio
+async def test_named_profile_publication_allows_ordinary_native_relay_admission(tmp_path, monkeypatch):
+    from gateway.run_runtime import initialize_gateway_runtime
+    from gateway.runtime_ownership import process_ownership
+
+    root, homes = _reserve_homes(tmp_path, monkeypatch, names=('work',))
+    work = homes[1][1]
+    process_ownership.reserve([home for _, home in homes])
+    config = GatewayConfig(sessions_dir=tmp_path / 'sessions', multiplex_profiles=True)
+    config._runtime_profile_homes = tuple(homes)
+    runner = GatewayRunner(config)
+    turns = _stub_turns(runner, monkeypatch)
+    try:
+        await initialize_gateway_runtime(runner)
+        # Exercise the shared connector path directly without enabling secondary Relay discovery.
+        async with _relay(runner, secondary_home=work) as (send, outgoing, adapter):
+            assert runner._profile_adapters['work'][Platform.RELAY] is adapter
+            assert Platform.RELAY not in runner.adapters
+            await send('named', 'chat-named', profile='work')
+            await async_wait_until(lambda: 'buf-named' in _acked(outgoing)
+                                   and _replies(outgoing, 'chat-named'), timeout=8,
+                                   what='named profile native admission and reply')
+            assert tuple(turns) == (('hello named', work.resolve(), 'agent:work:telegram:dm:chat-named'),)
+            assert [row.request_id for row in _requests(runner.session_authorities.for_home(work))] == ['named']
+            assert _requests(runner.session_authorities.for_home(root)) == []
     finally:
         for authority in list(runner.session_authorities or []):
             close_stores_under(authority.persistence.scope.profile_dir)
