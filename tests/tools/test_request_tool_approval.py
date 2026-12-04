@@ -14,6 +14,8 @@ import approval.context as tools_approval_context
 from approval import context as approval_context
 from approval.gate import request_tool_approval
 
+_REAL_IS_APPROVED = approval.is_approved
+
 
 @pytest.fixture(autouse=True)
 def _isolate_approval_state(monkeypatch):
@@ -65,6 +67,48 @@ class TestOnceOnly:
         monkeypatch.setattr(approval, "_persist_choice", lambda *a, **k: None)
         request_tool_approval("send_message", "send this email", rule_key="send:jane")
         assert seen and seen[0].get("allow_permanent") is True
+
+    def _real_grants(self, monkeypatch):
+        """Real stores, not the autouse stub: preseed a Session and an Always grant for the key."""
+        monkeypatch.setattr(approval, "is_approved", _REAL_IS_APPROVED)
+        monkeypatch.setattr(approval, "_session_approved", {}, raising=False)
+        permanent = set()
+        monkeypatch.setattr(approval, "_permanent_set", lambda: permanent)
+
+    @pytest.mark.parametrize("scope", ["session", "always"])
+    def test_stored_grant_never_replaces_fresh_consent(self, monkeypatch, scope):
+        seen, persisted = [], []
+        self._cli(monkeypatch, seen)
+        self._real_grants(monkeypatch)
+        monkeypatch.setattr(approval, "_persist_choice", lambda *a, **k: persisted.append(a))
+        key = "plugin_rule:send:jane"
+        if scope == "session":
+            approval.approve_session("test-session", key)
+        else:
+            approval.approve_permanent(key)
+        assert approval.is_approved("test-session", key)  # the grant is real
+        for _ in range(2):  # repeated calls each ask again
+            res = request_tool_approval("send_message", "send this email", rule_key="send:jane", once_only=True)
+            assert res["approved"] is True
+        assert len(seen) == 2 and persisted == []
+
+    def test_stored_grant_still_short_circuits_an_ordinary_approval(self, monkeypatch):
+        seen = []
+        self._cli(monkeypatch, seen)
+        self._real_grants(monkeypatch)
+        approval.approve_permanent("plugin_rule:send:jane")
+        res = request_tool_approval("send_message", "send this email", rule_key="send:jane")
+        assert res["approved"] is True and seen == []
+
+    def test_once_only_denial_is_a_denial_despite_a_grant(self, monkeypatch):
+        seen = []
+        self._cli(monkeypatch, seen)
+        self._real_grants(monkeypatch)
+        approval.approve_permanent("plugin_rule:send:jane")
+        monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda *a, **k: "deny")
+        monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", lambda *a, **k: "deny")
+        res = request_tool_approval("send_message", "send this email", rule_key="send:jane", once_only=True)
+        assert res["approved"] is False
 
 
 class TestRequestToolApproval:
