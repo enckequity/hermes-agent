@@ -1301,9 +1301,33 @@ _HANDLER_FORWARDED_ARGS = (
     "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response")
 
 
+def _cron_run_scheduling_refusal(action) -> Optional[str]:
+    """Inside a cron run, refuse any action but ``list`` unless ``cron.allow_agent_scheduling`` is on.
+
+    Cron leaves the ``cronjob`` toolset out of a run when that setting is off, but the tool stays
+    registered (``check_cronjob_requirements`` is true in a cron session), so a plugin's
+    ``ctx.dispatch_tool("cronjob_manage", ...)`` still reached it and could create or change jobs
+    from a run that was meant not to. Checking here keeps the setting meaningful on every dispatch path.
+    """
+    from cron.plugin_api import agent_scheduling_allowed
+    from gateway.session_context import get_session_env
+    from utils import is_truthy_value
+    if (action or "").strip().lower() == "list":
+        return None
+    if not is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
+        return None
+    if agent_scheduling_allowed():
+        return None
+    return tool_error("Cron jobs can't be changed from inside a cron run: cron.allow_agent_scheduling is off.",
+                      success=False)
+
+
 def _cronjob_handler(args, **kw):
     """Model-tool dispatch: resolves the one model-facing ``monitor`` field into the stored
     ``monitor_script``/``monitor_url`` pair (legacy field names still accepted)."""
+    refusal = _cron_run_scheduling_refusal(args.get("action"))
+    if refusal is not None:
+        return refusal
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))
     return cronjob(
         action=args.get("action", ""),
