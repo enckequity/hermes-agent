@@ -2079,3 +2079,40 @@ def test_archive_non_running_task_does_not_attempt_termination(kanban_home):
             (t,),
         ).fetchone()
         assert row is None
+
+
+def test_completing_a_card_from_inside_its_scratch_dir_leaves_the_worker_a_working_directory(kanban_home, monkeypatch):
+    """A worker completes its own card from inside the card's scratch dir. The dir is removed, so the
+    worker must step out first: otherwise every later turn has a deleted cwd and ``os.getcwd()`` raises."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="in place")
+        ws = kbw.resolve_workspace(kb.get_task(conn, t))
+        kbw.set_workspace_path(conn, t, ws)
+        (ws / "notes").mkdir()
+        monkeypatch.chdir(ws / "notes")
+        monkeypatch.setenv("TERMINAL_CWD", str(ws))
+
+        assert kb.complete_task(conn, t, result="ok")
+
+    assert not ws.exists(), "the scratch workspace is still removed"
+    here = Path(os.getcwd())
+    assert here.is_dir() and not here.is_relative_to(ws)
+    assert Path(os.environ["TERMINAL_CWD"]).is_dir()
+    assert not Path(os.environ["TERMINAL_CWD"]).is_relative_to(ws)
+
+
+def test_a_worker_outside_the_scratch_dir_is_not_moved(kanban_home, monkeypatch, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="elsewhere")
+        ws = kbw.resolve_workspace(kb.get_task(conn, t))
+        kbw.set_workspace_path(conn, t, ws)
+        monkeypatch.chdir(elsewhere)
+        monkeypatch.setenv("TERMINAL_CWD", str(elsewhere))
+
+        assert kb.complete_task(conn, t, result="ok")
+
+    assert not ws.exists()
+    assert Path(os.getcwd()).resolve() == elsewhere.resolve()
+    assert os.environ["TERMINAL_CWD"] == str(elsewhere)

@@ -11,6 +11,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import unicodedata
 from pathlib import Path
@@ -352,6 +353,33 @@ def _is_managed_scratch_path(p: Path) -> bool:
     return _managed_scratch_path_info(p)[0]
 
 
+def _leave_workspace_before_removal(wp: Path) -> None:
+    """Move this process out of a scratch workspace that is about to be removed.
+
+    A worker that completes its own card runs this cleanup in its own process, whose cwd (and
+    ``TERMINAL_CWD``) is that card's scratch dir. Removing it left every later turn of that worker in a
+    deleted directory: ``os.getcwd()`` raises ``FileNotFoundError`` and tools that resolve a working
+    directory fail. Step out to the scratch root's parent, as worktree cleanup steps back to the main
+    checkout, and point ``TERMINAL_CWD`` there too when it named the removed dir.
+    """
+    target = wp.resolve(strict=False)
+    try:
+        cwd = Path.cwd().resolve(strict=False)
+    except OSError:
+        cwd = None
+    fallback = wp.parent if wp.parent.is_dir() else Path(tempfile.gettempdir())
+    if cwd is not None and (cwd == target or cwd.is_relative_to(target)):
+        try:
+            os.chdir(fallback)
+        except OSError as exc:
+            _kb._log.debug("Could not leave scratch workspace %s before removal: %s", wp, exc)
+    terminal_cwd = os.environ.get("TERMINAL_CWD")
+    if terminal_cwd:
+        tc = Path(terminal_cwd).resolve(strict=False)
+        if tc == target or tc.is_relative_to(target):
+            os.environ["TERMINAL_CWD"] = str(fallback)
+
+
 def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
     """Remove a task's scratch workspace dir and kill its stale tmux session.
     Called from :func:`complete_task` after the transaction commits; best-effort
@@ -397,6 +425,7 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
             if _is_managed_scratch_path(wp):
                 if not _defer_shared_workspace_cleanup(conn, task_id, path):
                     release_lsp_clients(str(wp))
+                    _leave_workspace_before_removal(wp)
                     shutil.rmtree(wp, ignore_errors=True)
                     _kb._log.debug("Removed scratch workspace: %s", wp)
             else:
