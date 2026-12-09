@@ -73,9 +73,18 @@ def ensure_named_job(
     repeat: _Optional[int] = None,
     deliver: _Optional[str] = None,
     enabled_toolsets: _Optional[list[str]] = None,
+    skills: _Optional[list[str]] = None,
+    script: _Optional[str] = None,
+    no_agent: bool = False,
     home: _Optional[str | _Path] = None,
 ) -> dict[str, _Any]:
     """Return the stored job named exactly ``name``, creating it when none exists.
+
+    ``skills``, ``script`` and ``no_agent`` are used only when the job is created and mean what they
+    mean for ``hermes cron add``: skills loaded for the run, a script whose stdout becomes prompt
+    context, and with ``no_agent=True`` a script-only job whose stdout is delivered verbatim and no
+    model turn runs. ``prompt`` may then be empty. The same checks as ``hermes cron add`` apply, and
+    an invalid combination raises ``ValueError`` before anything is written.
 
     Every job counts, disabled ones included. Two or more with that name raise
     ``AmbiguousJobReference`` and create nothing. An existing enabled job has its trigger registered
@@ -118,7 +127,7 @@ def ensure_named_job(
             return job
         return create_job_with_scheduler_registration(
             prompt=prompt, schedule=schedule, name=name, repeat=repeat, deliver=deliver,
-            enabled_toolsets=enabled_toolsets)
+            enabled_toolsets=enabled_toolsets, skills=skills, script=script, no_agent=no_agent)
 
 
 def delivery_platforms(

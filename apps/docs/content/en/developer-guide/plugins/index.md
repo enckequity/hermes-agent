@@ -2546,11 +2546,12 @@ callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Its functions call the code cron itself runs.
 
-`ensure_named_job(name, *, prompt, schedule, repeat=None, deliver=None, enabled_toolsets=None, home=None)` returns the stored job named exactly `name` (a job dict, as `hermes cron list` stores it) and creates it when no job has that name:
+`ensure_named_job(name, *, prompt, schedule, repeat=None, deliver=None, enabled_toolsets=None, skills=None, script=None, no_agent=False, home=None)` returns the stored job named exactly `name` (a job dict, as `hermes cron list` stores it) and creates it when no job has that name:
 
 - `name` must be a non-empty string with no leading or trailing whitespace; cron could not find any other name again. Anything else raises `ValueError` and nothing is created.
 - Disabled jobs count. Two or more jobs with that name raise `AmbiguousJobReference` (importable from the same module) and nothing is created.
 - An existing enabled job has its trigger registered with the active scheduler provider again. Its prompt and schedule are not updated.
+- `skills`, `script` and `no_agent` apply only when the job is created, with the meaning and checks of `hermes cron add`: skills loaded for the run, a script whose stdout becomes prompt context, and with `no_agent=True` a script-only job whose stdout is delivered verbatim with no model turn (`prompt` may then be empty). An existing job keeps what it has.
 - A new job is created and registered the way `hermes cron add` does it. When registration fails, for a new job or an existing one, the call raises `CronSchedulerRegistrationError` (importable from the same module): a `RuntimeError` whose `.job` is the saved job and `.cause` the provider's error. The job is already saved: call `ensure_named_job` again and it registers that job instead of creating a second one.
 - The lookup and the create are not atomic across processes. If your plugin can call it from two places at once, serialize those calls yourself (a file lock, for example).
 

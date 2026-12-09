@@ -506,3 +506,36 @@ def test_ctx_cron_delivery_platforms_in_process(home_channels):
     finally:
         exit_cron_execution(token)
     assert ctx.cron_delivery_platforms() is None
+
+
+def test_a_script_only_job_is_created_with_no_model_turn(registered):
+    # A plugin's cheap pulse: the script's stdout is the delivery and no model runs.
+    job = ensure_named_job("pulse", prompt="", schedule="every 5m", script="pulse.py", no_agent=True, deliver="local")
+
+    assert job["script"] == "pulse.py"
+    assert job["no_agent"] is True
+    assert registered == [job["id"]]
+    stored = jobs.get_job(job["id"])
+    assert stored["no_agent"] is True and stored["script"] == "pulse.py"
+
+
+def test_skills_are_stored_on_a_new_job(registered):
+    job = ensure_named_job("brief", prompt="", schedule="0 8 * * *", skills=["morning-brief"])
+
+    assert job["skills"] == ["morning-brief"]
+    assert jobs.get_job(job["id"])["skills"] == ["morning-brief"]
+
+
+def test_creation_only_fields_never_change_an_existing_job(registered):
+    first = ensure_named_job("pulse", prompt="check in", schedule="every 1h")
+    again = ensure_named_job("pulse", prompt="", schedule="every 5m", script="pulse.py", no_agent=True)
+
+    assert again["id"] == first["id"]
+    assert not again.get("no_agent") and not again.get("script")
+
+
+def test_no_agent_without_a_script_is_refused_before_anything_is_written(registered):
+    with pytest.raises(ValueError):
+        ensure_named_job("pulse", prompt="", schedule="every 5m", no_agent=True)
+    assert [j for j in jobs.load_jobs() if j.get("name") == "pulse"] == []
+    assert registered == []
